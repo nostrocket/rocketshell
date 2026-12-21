@@ -6,7 +6,7 @@
   "napplet": {
     "dTag": "request-merits",
     "title": "Request Merits",
-    "requires": ["outbox", "inc", "resource"],
+    "requires": ["outbox", "inc", "resource", "identity", "storage"],
     "archetypes": [
       {
         "slug": "composer",

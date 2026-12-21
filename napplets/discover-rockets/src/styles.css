@@ -120,6 +120,9 @@ button:hover { border-color: var(--primary); color: var(--primary); }
 .rocket-children { display: grid; gap: 12px; margin: 16px 0 0 21px; padding-left: clamp(14px, 3vw, 26px); border-left: 1px solid var(--line); overflow: hidden; }
 .rocket-children[hidden] { display: none; }
 
+.trust-note { margin: 14px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+.trust-note[data-state="warning"] { color: #c26a4a; }
+
 #status { display: block; min-height: 1.5em; margin-top: 18px; color: var(--muted); font-size: .82rem; }
 
 @media (max-width: 720px) {

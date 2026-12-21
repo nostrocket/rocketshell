@@ -6,7 +6,7 @@
   "napplet": {
     "dTag": "discover-rockets",
     "title": "Discover Rockets",
-    "requires": ["outbox", "resource"]
+    "requires": ["outbox", "resource", "identity", "storage"]
   },
   "scripts": {
     "dev": "vite build --watch",

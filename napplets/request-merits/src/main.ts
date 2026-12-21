@@ -1,12 +1,13 @@
-import { inc, outbox, resource, themeGet, themeOnChanged, type NostrEvent, type Subscription } from "@napplet/sdk";
+import { identity, inc, outbox, resource, storage, themeGet, themeOnChanged, type NostrEvent, type Subscription } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import "./selector.css";
 import { buildMeritRequest, publishMeritRequest, validateDraft, type MeritRequestDraft, type MeritRequestTemplate, type SolutionType } from "./request";
 import { MERIT_REQUEST_CONVENTION, parseMeritRequestPayload } from "./intent";
 import { NOSTROCKET_COORDINATE, avatarLabel, profilesFromEvents, rocketsFromEvents, type RocketOption, type RocketProfile } from "./rockets";
+import { queryEventsByAuthors, resolveTrustSet, splitTrustedEvents, trustedAuthors, trustCacheKey, type TrustDeps, type TrustSet } from "./trust";
 
-declare global { interface Window { napplet?: { theme?: { get?: unknown }; resource?: unknown } } }
+declare global { interface Window { napplet?: { theme?: { get?: unknown }; resource?: unknown; identity?: { onChanged?: unknown } } } }
 const app = (() => {
   const element = document.querySelector<HTMLElement>("#app");
   if (!element) throw new Error("Application root is missing.");
@@ -16,6 +17,32 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let pending: MeritRequestTemplate | undefined;
 let rockets: RocketOption[] = rocketsFromEvents([]);
 let selectedRocket = NOSTROCKET_COORDINATE;
+/** Both web-of-trust roots behind the rocket selector. */
+let trust: TrustSet | undefined;
+let hiddenRockets = new Set<string>();
+let hiddenPartial = false;
+let rocketLoad = 0;
+
+const outboxQuery = outbox.query as unknown as TrustDeps["query"];
+const trustDeps: TrustDeps = {
+  getPublicKey: () => identity.getPublicKey(),
+  getFollows: () => identity.getFollows(),
+  query: outboxQuery,
+  readCache: (root) => storage.getItem(trustCacheKey(root)),
+  writeCache: (root, value) => storage.setItem(trustCacheKey(root), value)
+};
+
+/** Explain the web-of-trust gate behind the rocket selector. */
+function trustSummary(): string {
+  const notes: string[] = [];
+  if (trust?.anchorSource === "cache") notes.push("NOSTROCKET follow list offline, cached list in use");
+  else if (trust?.anchorDegraded) notes.push("NOSTROCKET follow list unavailable");
+  if (trust?.viewerDegraded) notes.push("signed-in follow list unavailable");
+  notes.push(hiddenRockets.size
+    ? `${hiddenPartial ? "at least " : ""}${hiddenRockets.size} hidden outside the web of trust`
+    : "none hidden");
+  return notes.join("; ");
+}
 let rocketProfiles = new Map<string, RocketProfile>();
 const avatarUrls = new Map<string, string>();
 
@@ -155,15 +182,29 @@ async function loadRocketAvatars(authors: string[]): Promise<void> {
 }
 
 async function loadRockets(): Promise<void> {
+  const load = ++rocketLoad;
   rocketStatus.textContent = "Loading available Rockets…";
   try {
-    const response = await outbox.query({ kinds: [31108], limit: 500 }, { limit: 500, timeoutMs: 8000 });
-    rockets = rocketsFromEvents(response.events.map(({ event }) => event));
+    const resolved = await resolveTrustSet(trustDeps);
+    if (load !== rocketLoad) return;
+    trust = resolved;
+    // Census pass: a bounded read that only learns how many rockets are hidden.
+    const census = await outbox.query({ kinds: [31108], limit: 500 }, { limit: 500, timeoutMs: 8000 });
+    if (load !== rocketLoad) return;
+    const censusSplit = splitTrustedEvents(census.events.map(({ event }) => event), resolved);
+    // Trusted pass: every trusted author's own NIP-65 outbox relays.
+    const trustedResponse = await queryEventsByAuthors(outboxQuery, [31108], trustedAuthors(resolved));
+    if (load !== rocketLoad) return;
+    const trustedSplit = splitTrustedEvents(trustedResponse.events, resolved);
+    rockets = rocketsFromEvents([...censusSplit.trusted, ...trustedSplit.trusted]);
+    hiddenRockets = new Set([...censusSplit.hidden, ...trustedSplit.hidden]);
+    hiddenPartial = Boolean(census.incomplete || census.error || census.events.length >= 500 || trustedResponse.incomplete || trustedResponse.error);
     renderRocketSelector();
-    rocketStatus.textContent = `${rockets.length} Rocket${rockets.length === 1 ? "" : "s"} available.`;
+    rocketStatus.textContent = `${rockets.length} Rocket${rockets.length === 1 ? "" : "s"} available. ${trustSummary()}.`;
     const authors = [...new Set(rockets.map(({ author }) => author))];
     try {
       const profiles = await outbox.query({ kinds: [0], authors, limit: authors.length }, { limit: authors.length, timeoutMs: 8000 });
+      if (load !== rocketLoad) return;
       rocketProfiles = profilesFromEvents(profiles.events.map(({ event }) => event as NostrEvent));
       renderRocketSelector();
       await loadRocketAvatars(authors);
@@ -248,6 +289,7 @@ try {
 }
 window.addEventListener("pagehide", () => {
   intentSubscription?.close();
+  identitySubscription?.close();
   avatarUrls.forEach((url) => URL.revokeObjectURL(url));
   avatarUrls.clear();
 }, { once: true });
@@ -263,6 +305,10 @@ function applyTheme(theme?: { colors: { background: string; text: string; primar
   root.style.backgroundColor = background; document.body.style.backgroundColor = background; document.body.style.color = text; app.style.backgroundColor = background;
 }
 if (typeof window.napplet?.theme?.get === "function") { themeGet().then(applyTheme).catch((error: unknown) => console.warn("Initial shell theme could not be read", { error })); themeOnChanged(applyTheme); }
+// A connected-account change moves the signed-in web-of-trust root, so the rocket list reloads.
+const identitySubscription = typeof window.napplet?.identity?.onChanged === "function"
+  ? identity.onChanged(() => void loadRockets())
+  : undefined;
 renderRocketSelector();
 void loadRockets();
 if (!reducedMotion) gsap.fromTo(".masthead, .fields, .guide", { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: .42, stagger: .07, ease: "power3.out" });

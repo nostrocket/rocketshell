@@ -1,9 +1,10 @@
-import { outbox, resource, themeGet, themeOnChanged } from "@napplet/sdk";
+import { identity, outbox, resource, storage, themeGet, themeOnChanged } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import { filterForest, forestFromRockets, forestStats, imageMatchesDigest, rocketsFromEvents, type NostrEvent, type Rocket, type RocketNode } from "./rockets";
+import { queryEventsByAuthors, resolveTrustSet, splitTrustedEvents, trustedAuthors, trustCacheKey, type TrustDeps, type TrustSet } from "./trust";
 
-declare global { interface Window { napplet?: { theme?: { get?: unknown }; resource?: { bytes?: unknown } } } }
+declare global { interface Window { napplet?: { theme?: { get?: unknown }; resource?: { bytes?: unknown }; identity?: { onChanged?: unknown } } } }
 
 const app = (() => {
   const element = document.querySelector<HTMLElement>("#app");
@@ -28,15 +29,15 @@ const collapsed = new Set<string>();
 let loadVersion = 0;
 let liveRetries = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** Both web-of-trust roots for the current load; undefined until trust resolution finishes. */
+let trust: TrustSet | undefined;
+/** Rocket coordinates whose author is outside both web-of-trust roots. */
+let hiddenCoordinates = new Set<string>();
+/** True when the hidden count is a lower bound because a query was partial or hit its limit. */
+let hiddenPartial = false;
+let liveSubscription: { close(): void } | undefined;
 
-/* Canonical NOSTROCKET ignition author (the protocol's reference rocket). Seeding
-   discovery with it guarantees the outbox pass has at least one author whose
-   NIP-65 relays can be resolved, even when the local read tier returns nothing. */
-const SEED_AUTHORS = ["d91191e30e00444b942c0e82cad470b32af171764c2275bee0bd99377efd4075"] as const;
-
-function knownAuthors(): string[] {
-  return [...new Set([...SEED_AUTHORS, ...[...eventsById.values()].map((event) => event.pubkey)])];
-}
+const outboxQuery = outbox.query as unknown as TrustDeps["query"];
 
 function clearAvatars(): void {
   for (const url of avatarUrls.values()) URL.revokeObjectURL(url);
@@ -134,6 +135,7 @@ function renderChrome(): void {
       <p class="stats" id="stats"></p>
       <p class="live" id="live-indicator" title="Live kind 31108 subscription state"><i></i><span>connecting</span></p>
     </div>
+    <p class="trust-note" id="trust-note" aria-live="polite"></p>
     <div id="forest" class="forest"></div>
     <output id="status" aria-live="polite"></output>
   </article>`;
@@ -236,6 +238,22 @@ function bindInteractions(container: HTMLElement): void {
   }, { once: true }));
 }
 
+/** Say which web-of-trust lists are in effect and how many rockets they hid. */
+function renderTrustNote(): void {
+  const note = document.querySelector<HTMLElement>("#trust-note");
+  if (!note || !trust) return;
+  const lines: string[] = [];
+  if (trust.anchorSource === "cache") lines.push(`NOSTROCKET follow list is offline; using the list cached ${new Date(trust.fetchedAt).toLocaleString()}.`);
+  else if (trust.anchorDegraded) lines.push("NOSTROCKET follow list is unavailable; showing only rockets by NOSTROCKET, the signed-in account, and the accounts it follows.");
+  if (trust.viewerDegraded) lines.push("Signed-in follow list is unavailable; showing the NOSTROCKET web of trust only.");
+  const hidden = hiddenCoordinates.size;
+  lines.push(hidden
+    ? `${hiddenPartial ? "At least " : ""}${hidden} rocket${hidden === 1 ? "" : "s"} hidden: authors outside the web of trust.`
+    : "No hidden rockets observed.");
+  note.textContent = lines.join(" ");
+  note.dataset.state = trust.anchorDegraded || trust.viewerDegraded ? "warning" : "idle";
+}
+
 function renderForest(options: { animate?: boolean; highlight?: string } = {}): void {
   const container = document.querySelector<HTMLElement>("#forest");
   if (!container) return;
@@ -251,6 +269,7 @@ function renderForest(options: { animate?: boolean; highlight?: string } = {}): 
     ? visible.map((node) => nodeHtml(node, { n: 0 })).join("")
     : `<p class="empty-forest">${filterText.trim() ? "No rockets match this filter." : "No rockets discovered yet."}</p>`;
   bindInteractions(container);
+  renderTrustNote();
   if (!reducedMotion && (options.animate || options.highlight)) {
     if (options.animate) {
       gsap.fromTo(container.querySelectorAll(".rocket-root > .rocket-head, .rocket-root > .rocket-foot, .rocket-root > .rocket-children"),
@@ -268,6 +287,14 @@ function renderForest(options: { animate?: boolean; highlight?: string } = {}): 
 function liveEventHandlers(version: number): { onEvent: (event: NostrEvent) => void; onClosed: (reason: string) => void } {
   return {
     onEvent(event) {
+      if (!trust) return;
+      const split = splitTrustedEvents([event], trust);
+      if (!split.trusted.length) {
+        // A relay answered with an author outside both roots: count the rocket, never render it.
+        for (const coordinate of split.hidden) hiddenCoordinates.add(coordinate);
+        renderTrustNote();
+        return;
+      }
       if (eventsById.has(event.id)) return;
       eventsById.set(event.id, event);
       rebuildForest();
@@ -296,9 +323,12 @@ function parseCoordinate(event: NostrEvent): string | undefined {
 }
 
 function subscribeLive(version: number): void {
+  if (!trust) return;
   setLive("connecting");
   try {
-    const subscription = outbox.subscribe([{ kinds: [31108] }], { authors: knownAuthors(), timeoutMs: 8000 });
+    const authors = trustedAuthors(trust);
+    const subscription = outbox.subscribe([{ kinds: [31108], authors }], { authors, timeoutMs: 8000 });
+    liveSubscription = subscription;
     const handlers = liveEventHandlers(version);
     subscription.on("event", (result) => handlers.onEvent(result.event as NostrEvent));
     subscription.on("closed", (reason) => handlers.onClosed(typeof reason === "string" ? reason : "closed by shell"));
@@ -416,29 +446,49 @@ async function load(): Promise<void> {
   const version = ++loadVersion;
   liveRetries = 0;
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
+  liveSubscription?.close();
+  liveSubscription = undefined;
   clearAvatars();
   clearRocketImages();
   profiles = new Map();
   eventsById.clear();
-  app.innerHTML = `<section class="boot-state" aria-live="polite"><div class="pulse"></div><p>Querying kind 31108 ignitions through the author outbox…</p></section>`;
+  hiddenCoordinates = new Set();
+  hiddenPartial = false;
+  trust = undefined;
+  app.innerHTML = `<section class="boot-state" aria-live="polite"><div class="pulse"></div><p>Reading your web of trust, then querying kind 31108 ignitions…</p></section>`;
   if (!reducedMotion) gsap.fromTo(".pulse", { scaleX: .2, opacity: .35 }, { scaleX: 1, opacity: 1, duration: .8, repeat: -1, yoyo: true, ease: "sine.inOut", transformOrigin: "0 50%" });
   try {
-    // Seed pass: read the shell's configured read tier for anything directly reachable.
-    const seedResponse = await outbox.query([{ kinds: [31108], limit: 500 }], { limit: 500, timeoutMs: 8000 });
+    const resolved = await resolveTrustSet({
+      getPublicKey: () => identity.getPublicKey(),
+      getFollows: () => identity.getFollows(),
+      query: outboxQuery,
+      readCache: (root) => storage.getItem(trustCacheKey(root)),
+      writeCache: (root, value) => storage.setItem(trustCacheKey(root), value)
+    });
     if (version !== loadVersion) return;
-    for (const { event } of seedResponse.events) eventsById.set(event.id, event as NostrEvent);
+    trust = resolved;
 
-    // Outbox pass: resolve each known rocket author's NIP-65 outbox relays and query them.
-    const outboxResponse = await outbox.query([{ kinds: [31108], limit: 500 }], { authors: knownAuthors(), limit: 500, timeoutMs: 8000 });
+    // Census pass: a bounded read-tier query that only learns how many rockets are hidden.
+    const census = await outbox.query([{ kinds: [31108], limit: 500 }], { limit: 500, timeoutMs: 8000 });
     if (version !== loadVersion) return;
-    for (const { event } of outboxResponse.events) eventsById.set(event.id, event as NostrEvent);
-    if (outboxResponse.error) console.warn("Rocket outbox discovery returned partial results", { error: outboxResponse.error });
+    const censusSplit = splitTrustedEvents(census.events.map(({ event }) => event as NostrEvent), resolved);
+    for (const event of censusSplit.trusted) eventsById.set(event.id, event);
+    hiddenCoordinates = censusSplit.hidden;
+
+    // Trusted pass: every trusted author's own NIP-65 outbox relays, so spam cannot crowd out trusted rockets.
+    const trustedResponse = await queryEventsByAuthors(outboxQuery, [31108], trustedAuthors(resolved));
+    if (version !== loadVersion) return;
+    const trustedSplit = splitTrustedEvents(trustedResponse.events, resolved);
+    for (const event of trustedSplit.trusted) eventsById.set(event.id, event);
+    for (const coordinate of trustedSplit.hidden) hiddenCoordinates.add(coordinate);
+    if (trustedResponse.error) console.warn("Trusted rocket discovery returned partial results", { error: trustedResponse.error });
+    hiddenPartial = Boolean(census.incomplete || census.error || census.events.length >= 500 || trustedResponse.incomplete || trustedResponse.error);
 
     rebuildForest();
     renderChrome();
     renderForest({ animate: true });
     const status = document.querySelector<HTMLOutputElement>("#status");
-    if (status && (seedResponse.incomplete || outboxResponse.incomplete)) status.textContent = "Discovery results are partial; some relays did not respond.";
+    if (status && hiddenPartial) status.textContent = "Discovery results are partial; some relays did not respond.";
     subscribeLive(version);
     await loadProfiles(version);
     await loadRocketImages(version);
@@ -451,5 +501,9 @@ if (typeof window.napplet?.theme?.get === "function") {
   themeGet().then(applyTheme).catch((error: unknown) => console.warn("Initial shell theme could not be read", { error }));
   themeOnChanged(applyTheme);
 }
-window.addEventListener("pagehide", () => { clearAvatars(); clearRocketImages(); }, { once: true });
+// A connected-account change moves the signed-in web-of-trust root, so discovery starts over.
+const identitySubscription = typeof window.napplet?.identity?.onChanged === "function"
+  ? identity.onChanged(() => void load())
+  : undefined;
+window.addEventListener("pagehide", () => { clearAvatars(); clearRocketImages(); liveSubscription?.close(); identitySubscription?.close(); }, { once: true });
 void load();

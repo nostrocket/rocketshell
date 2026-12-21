@@ -6,7 +6,7 @@
   "napplet": {
     "dTag": "nostrocket-state",
     "title": "NOSTROCKET State",
-    "requires": ["inc", "outbox", "resource"],
+    "requires": ["inc", "outbox", "resource", "identity", "storage"],
     "archetypes": [
       {
         "slug": "rocket",

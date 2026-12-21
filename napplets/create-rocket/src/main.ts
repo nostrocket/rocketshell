@@ -1,8 +1,9 @@
-import { identity, outbox, resource, themeGet, themeOnChanged } from "@napplet/sdk";
+import { identity, outbox, resource, storage, themeGet, themeOnChanged } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import { buildIgnitionTemplate, hasObservedRocketIdentifier, normalizeRocketIdentifier, publishIgnition, rocketIdentifier, sha256Hex, validateDraft, type EventTemplate, type RocketDraft } from "./rocket";
 import { problemChoices, repositoryChoices, ROOT_PROBLEM_COORDINATE, type ChoiceResult, type RocketReferenceChoice } from "./selections";
+import { queryEventsByAuthors, resolveTrustSet, splitTrustedEvents, trustedAuthors, trustCacheKey, type NostrEvent, type TrustDeps, type TrustSet } from "./trust";
 
 declare global { interface Window { napplet?: { theme?: { get?: unknown }; identity?: { getPublicKey?: unknown; onChanged?: unknown }; resource?: { bytes?: unknown } } } }
 const app = document.querySelector<HTMLElement>("#app") ?? (() => { throw new Error("Application root is missing."); })();
@@ -50,6 +51,33 @@ let identifierStreamActive = true;
 let selectedProblem: RocketReferenceChoice | undefined;
 let selectedRepository: RocketReferenceChoice | undefined;
 let referenceLoad = 0;
+let identifierLoad = 0;
+let rocketSubscription: { close(): void } | undefined;
+/** Both web-of-trust roots behind the identifier uniqueness check. */
+let trust: TrustSet | undefined;
+const hiddenIdentifiers = new Set<string>();
+let hiddenPartial = false;
+
+const outboxQuery = outbox.query as unknown as TrustDeps["query"];
+const trustDeps: TrustDeps = {
+  getPublicKey: () => identity.getPublicKey(),
+  getFollows: () => identity.getFollows(),
+  query: outboxQuery,
+  readCache: (root) => storage.getItem(trustCacheKey(root)),
+  writeCache: (root, value) => storage.setItem(trustCacheKey(root), value)
+};
+
+/** Explain the web-of-trust gate behind the observed identifier set. */
+function trustSummary(): string {
+  const notes: string[] = [];
+  if (trust?.anchorSource === "cache") notes.push("NOSTROCKET follow list offline, cached list in use");
+  else if (trust?.anchorDegraded) notes.push("NOSTROCKET follow list unavailable");
+  if (trust?.viewerDegraded) notes.push("signed-in follow list unavailable");
+  notes.push(hiddenIdentifiers.size
+    ? `${hiddenPartial ? "at least " : ""}${hiddenIdentifiers.size} untrusted rocket${hiddenIdentifiers.size === 1 ? "" : "s"} ignored`
+    : "no untrusted rockets observed");
+  return notes.join("; ");
+}
 
 function syncIdentifierValidation(): boolean {
   const identifier = identifierInput.value.trim();
@@ -58,7 +86,7 @@ function syncIdentifierValidation(): boolean {
   identifierHint.dataset.state = duplicate ? "error" : "idle";
   if (duplicate) identifierHint.textContent = "Already used by an observed kind 31108 event.";
   else if (!identifier) identifierHint.textContent = identifierStreamActive ? "Checking observed rockets in background. You can continue." : "Required rocket name or identifier. Live uniqueness updates stopped.";
-  else identifierHint.textContent = identifierStreamActive ? `Available among ${observedIdentifiers.size} observed rocket identifiers.` : `Available among ${observedIdentifiers.size} known identifiers. Live uniqueness updates stopped.`;
+  else identifierHint.textContent = identifierStreamActive ? `Available among ${observedIdentifiers.size} observed rocket identifiers. ${trustSummary()}.` : `Available among ${observedIdentifiers.size} known identifiers. Live uniqueness updates stopped. ${trustSummary()}.`;
   return !duplicate;
 }
 
@@ -269,28 +297,74 @@ async function loadReferences(pubkey?: string): Promise<void> {
 
 retryReferences.addEventListener("click", () => void loadReferences());
 const identitySubscription = typeof window.napplet?.identity?.onChanged === "function"
-  ? identity.onChanged((pubkey) => void loadReferences(pubkey))
+  ? identity.onChanged((pubkey) => {
+    void loadReferences(pubkey);
+    void startIdentifierStream();
+  })
   : undefined;
-if (identitySubscription) addEventListener("pagehide", () => identitySubscription.close(), { once: true });
+addEventListener("pagehide", () => { identitySubscription?.close(); rocketSubscription?.close(); }, { once: true });
 void loadReferences();
+void startIdentifierStream();
 
-try {
-  const rocketSubscription = outbox.subscribe({ kinds: [31108] }, { timeoutMs: 8000 });
-  rocketSubscription.on("event", (result) => {
-    const identifier = rocketIdentifier(result.event);
-    if (!identifier) return;
-    observedIdentifiers.add(normalizeRocketIdentifier(identifier));
-    syncIdentifierValidation();
-  });
-  rocketSubscription.on("closed", (reason) => {
+/**
+ * Only rockets inside both web-of-trust roots count as observed identifiers. An
+ * untrusted author's rocket cannot reserve a name, and trusted rockets are
+ * still read from their own outbox relays and kept current through a live
+ * subscription restricted to trusted authors.
+ */
+async function startIdentifierStream(): Promise<void> {
+  const load = ++identifierLoad;
+  rocketSubscription?.close();
+  rocketSubscription = undefined;
+  identifierStreamActive = true;
+  try {
+    const resolved = await resolveTrustSet(trustDeps);
+    if (load !== identifierLoad) return;
+    trust = resolved;
+    // Census pass: a bounded read that only learns how many untrusted rockets exist.
+    const census = await outbox.query([{ kinds: [31108], limit: 500 }], { limit: 500, timeoutMs: 8000 });
+    if (load !== identifierLoad) return;
+    const censusSplit = splitTrustedEvents(census.events.map(({ event }) => event as NostrEvent), resolved);
+    // Trusted pass: every trusted author's own NIP-65 outbox relays.
+    const trustedResponse = await queryEventsByAuthors(outboxQuery, [31108], trustedAuthors(resolved));
+    if (load !== identifierLoad) return;
+    const trustedSplit = splitTrustedEvents(trustedResponse.events, resolved);
+
+    // The observed set is replaced only once the new trust set is known, so uniqueness never briefly forgets a trusted rocket.
+    observedIdentifiers.clear();
+    hiddenIdentifiers.clear();
+    for (const event of [...censusSplit.trusted, ...trustedSplit.trusted]) {
+      const identifier = rocketIdentifier(event);
+      if (identifier) observedIdentifiers.add(normalizeRocketIdentifier(identifier));
+    }
+    for (const coordinate of [...censusSplit.hidden, ...trustedSplit.hidden]) hiddenIdentifiers.add(coordinate);
+    hiddenPartial = Boolean(census.incomplete || census.error || census.events.length >= 500 || trustedResponse.incomplete || trustedResponse.error);
+
+    const authors = trustedAuthors(resolved);
+    const subscription = outbox.subscribe([{ kinds: [31108], authors }], { authors, timeoutMs: 8000 });
+    rocketSubscription = subscription;
+    subscription.on("event", (result) => {
+      const event = result.event as NostrEvent;
+      const split = splitTrustedEvents([event], resolved);
+      if (!split.trusted.length) {
+        for (const coordinate of split.hidden) hiddenIdentifiers.add(coordinate);
+        syncIdentifierValidation();
+        return;
+      }
+      const identifier = rocketIdentifier(event);
+      if (!identifier) return;
+      observedIdentifiers.add(normalizeRocketIdentifier(identifier));
+      syncIdentifierValidation();
+    });
+    subscription.on("closed", (reason) => {
+      identifierStreamActive = false;
+      console.warn("Rocket identifier subscription closed", { reason, observedIdentifierCount: observedIdentifiers.size });
+      syncIdentifierValidation();
+    });
+  } catch (error) {
     identifierStreamActive = false;
-    console.warn("Rocket identifier subscription closed", { reason, observedIdentifierCount: observedIdentifiers.size });
-    syncIdentifierValidation();
-  });
-  addEventListener("pagehide", () => rocketSubscription.close(), { once: true });
-} catch (error) {
-  identifierStreamActive = false;
-  console.error("Rocket identifier subscription could not start", { error });
+    console.error("Rocket identifier subscription could not start", { error });
+  }
   syncIdentifierValidation();
 }
 
