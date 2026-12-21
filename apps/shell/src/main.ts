@@ -1,11 +1,9 @@
 import { combineLatest } from "rxjs";
 import { bootstrap } from "./bootstrap.js";
-import { createShellSettingsStore } from "@platform/host-services";
 import { connectedRelayCount$, connectedRelays$ } from "@platform/nostr-engine";
 import { activePubkey$, activeProfile$, getSeenRelaysForEvent, signedEvents$ } from "./nostr.js";
 import { gsap } from "gsap";
-import { DEFAULT_SHELL_SETTINGS } from "./platform.js";
-import { createSettingsView, createThemeController, resolveTheme, type SettingsView } from "./settings-view.js";
+import { createSettingsView, createThemeController, type SettingsView } from "./settings-view.js";
 import { createWidgetGrid } from "./widget-layout.js";
 import { createWindowMotion } from "./window-motion.js";
 import { activateOpenWindow } from "./menu-window-activation.js";
@@ -14,14 +12,6 @@ import { createSignedEventsView } from "./signed-events-view.js";
 import { createNappletConsoleView } from "./napplet-console-view.js";
 import { cacheBustedShellUrl, resetShellRuntime } from "./hard-reset.js";
 import { connectPreferredAccount } from "./preferred-account.js";
-import "./style.css";
-
-// Paint the stored theme before the asynchronous platform boot, otherwise a light-theme user gets a
-// flash of the dark palette while IndexedDB and the service worker come up.
-document.documentElement.setAttribute("data-theme", resolveTheme(
-  createShellSettingsStore(localStorage, DEFAULT_SHELL_SETTINGS).get().theme,
-  window.matchMedia("(prefers-color-scheme: dark)").matches
-));
 
 const status = document.querySelector<HTMLElement>("#status");
 const relayStatus = document.querySelector<HTMLButtonElement>("#relay-status");

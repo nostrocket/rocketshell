@@ -1,6 +1,25 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#171717"><link rel="manifest" href="./manifest.webmanifest"><title>Rocketshell</title></head>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#171717">
+    <script>
+      (() => {
+        let preference = "system";
+        try {
+          const stored = JSON.parse(localStorage.getItem("platform:settings:v1") ?? "null");
+          if (stored && typeof stored === "object" && !Array.isArray(stored) && ["system", "light", "dark"].includes(stored.theme)) preference = stored.theme;
+        } catch {}
+        document.documentElement.dataset.theme = preference === "system"
+          ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+          : preference;
+      })();
+    </script>
+    <link rel="stylesheet" href="/src/style.css">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <title>Rocketshell</title>
+  </head>
   <body>
     <nav id="menu-bar" aria-label="Shell menu">
       <div class="menu-cluster">
