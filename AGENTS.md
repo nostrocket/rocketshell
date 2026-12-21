@@ -1,5 +1,58 @@
 # Repository instructions
 
+## Repository orientation
+
+- Shell composition root: `apps/shell/src/platform.ts` wires the relay
+  configuration, core Kehto services, host services, window manager, and
+  built-in Napplet installation.
+- Core runtime: `packages/nostr-engine` owns the single shared `EventStore`,
+  `relayPool`, account controller, persistence, publishers, relay sources,
+  and event loaders.
+- Kehto adapters: `packages/kehto-adapters/src/service-registration.ts`
+  registers the relay, identity, and outbox NAP services and defines outbox
+  relay routing through `store-aware-outbox-router.ts`.
+- Host services: `packages/host-services` implements config, intent, link,
+  resource, upload, and audit services.
+- Gateway/window layer: `packages/napplet-gateway` owns package loading and
+  window management.
+- Built-in Napplets live only under `napplets/<dTag>/` and must be built
+  before shell packaging.
+- Real-shell UI/window/focus/persistence/geometry tests live in
+  `tests/browser/shell.spec.ts`.
+
+## Verification recipe
+
+Run from the repository root:
+
+```sh
+CI=true pnpm install --frozen-lockfile
+pnpm exec playwright install chromium firefox webkit
+pnpm check
+pnpm test
+pnpm test:conformance
+pnpm test:browser
+pnpm build
+```
+
+- Use `CI=true` on install to avoid the interactive node_modules recreation
+  prompt.
+- `test:conformance` and `test:browser` need Playwright browser binaries;
+  missing binaries are an environment setup issue, not a code failure.
+- For a focused unit run:
+  `pnpm exec vitest run <path/to/test.ts>`.
+- Record baseline results before editing. If a suite already fails, compare
+  failure sets after your change and report pre-existing failures instead of
+  broadening scope to fix unrelated tests.
+
+## Known browser-test baseline state
+
+The browser suite contains assertions that predate later UI/base-path changes
+(for example `#status` text "Platform ready" and a `/shell/` virtual URL
+expectation). Treat failures already present on clean `main` as baseline
+failures; do not weaken or rewrite unrelated tests as a workaround. Verify your
+own behavior with targeted unit/conformance tests or focused browser tests and
+report the baseline separately.
+
 ## UI requirements
 
 - Always keep the user profile/avatar menu as the leftmost item in the menu bar.
@@ -104,6 +157,35 @@
   must change, separate the changes and preserve dependency direction from
   napplet to public contract, never to shell implementation.
 
+## Outbox and relay routing notes
+
+- Relay tiers are `discovery`, `super` (read), and `outbox` (write); live
+  arrays from `createRelayConfiguration` are mutated in place so consumers
+  must keep references current.
+- The outbox router gets relay lists through `loadRelayLists` and expects
+  `Map | Promise<Map>` entries shaped `{ read, write }`, where `read` is an
+  author's inbox and `write` is their outbox.
+- An active ephemeral identity cannot have a remotely discovered NIP-65 list.
+  Resolve it synchronously from the shared `EventStore` cache if present,
+  otherwise from shell policy/fallback tiers. Do not wait on cast-based
+  `inboxes$`/`outboxes$` discovery for it; that adds a 4s timeout and races
+  default query/subscription deadlines.
+- `outbox.resolveRelays` plans must report the correct `source`
+  (`nip65`, `cache`, `policy`, `fallback`); shell fallback for an ephemeral
+  identity is `fallback`, not `nip65`.
+- `StoreAwareOutboxRouter` delivers local EventStore entries and deduplicates
+  relay echoes; preserve that behavior when adding routing paths.
+
+## NAP references
+
+- Living NAP specifications: `https://github.com/napplet/naps`
+- At the time of writing, `NAP-OUTBOX` is a draft under PR #32 rather than
+  merged onto the repository's default branch; verify the current PR/merge
+  state before relying on details.
+- Local compatibility contract and public API guidance:
+  `packages/platform-contract/README.md` and installed `@napplet/*` /
+  `@kehto/*` package types.
+
 ## Applesauce requirements
 
 - For any task involving Applesauce, always activate and follow the installed
@@ -150,3 +232,21 @@
   only its message to add the trailers. Treat values as estimates for the
   pre-amend commit because calculating them requires an existing commit. Do not
   finalize or hand off a commit without both trailers.
+
+## Commit cost calculation
+
+After creating the commit, run:
+
+```sh
+python3 napplets/.codex/skills/commit-token-cost/scripts/commit_token_cost.py \
+  --repo . --commit HEAD
+```
+
+Amend only the commit message with the resulting trailers. Quote the
+`Cost-USD` trailer in single quotes so the shell does not expand `$` in the
+dollar amount:
+
+```sh
+git commit --amend -m 'problem: <subject>' -m 'Cost-USD: $3.22
+Cost-BTC: 7063 sats'
+```
