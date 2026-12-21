@@ -78,8 +78,45 @@ describe("service-worker startup settlement", () => {
     await expect(settled).resolves.toBe("reload");
   });
 
-  it("requires reload after first registration leaves current page uncontrolled", async () => {
-    await expect(settleServiceWorkerStartup(registration({ active: null }), new WorkerContainer(null), "build-current")).resolves.toBe("reload");
+  it("waits for first registration to claim the current page without reloading", async () => {
+    const container = new WorkerContainer(null);
+    const settled = settleServiceWorkerStartup(registration({ active: null }), container, "build-current");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const controller = new WorkerState("activated");
+    container.controller = controller;
+    container.dispatchEvent(new Event("controllerchange"));
+    await expect(settled).resolves.toBe("ready");
+    expect(controller.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ protocolVersion: 1, type: "PING" }),
+      [expect.any(MessagePort)]
+    );
+  });
+
+  it("does not activate a first installation as an update when it is briefly exposed as waiting", async () => {
+    const installing = new WorkerState("installing");
+    let waiting: WorkerState | null = null;
+    const state: StartupRegistration = {
+      active: null,
+      get waiting() { return waiting; },
+      get installing() { return installing; },
+      update: vi.fn(async () => undefined)
+    };
+    const container = new WorkerContainer(null);
+    const settled = settleServiceWorkerStartup(state, container, "build-current");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    waiting = installing;
+    installing.move("installed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const controller = new WorkerState("activated");
+    container.controller = controller;
+    container.dispatchEvent(new Event("controllerchange"));
+    await expect(settled).resolves.toBe("ready");
+    expect(installing.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "ACTIVATE_UPDATE" }));
+  });
+
+  it("rejects when first registration never claims the current page", async () => {
+    await expect(settleServiceWorkerStartup(registration({ active: null }), new WorkerContainer(null), "build-current", 5))
+      .rejects.toThrow("activation timed out");
   });
 
   it("continues offline when an active worker already controls the page", async () => {

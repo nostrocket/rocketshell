@@ -70,6 +70,25 @@ const waitForControllerChange = (container: StartupWorkerContainer, timeoutMs: n
   container.addEventListener("controllerchange", onControllerChange, { once: true });
 });
 
+const waitForControllerClaim = (container: StartupWorkerContainer, timeoutMs: number): Promise<StartupWorker> => {
+  const current = container.controller;
+  if (current !== null) return Promise.resolve(current);
+  return new Promise((resolve, reject) => {
+    const timeout = globalThis.setTimeout(() => {
+      container.removeEventListener("controllerchange", onControllerChange);
+      reject(new Error("Service worker activation timed out"));
+    }, timeoutMs);
+    const onControllerChange = (): void => {
+      const controller = container.controller;
+      if (controller === null) return;
+      globalThis.clearTimeout(timeout);
+      container.removeEventListener("controllerchange", onControllerChange);
+      resolve(controller);
+    };
+    container.addEventListener("controllerchange", onControllerChange);
+  });
+};
+
 /** Establishes newest worker control before any built-in registry or artifact read. */
 export async function settleServiceWorkerStartup(
   registration: StartupRegistration,
@@ -77,6 +96,7 @@ export async function settleServiceWorkerStartup(
   expectedBuildId: string,
   activationTimeoutMs = 10_000
 ): Promise<"ready" | "reload"> {
+  const hadActiveWorker = registration.active !== null;
   if (!registration.installing && !registration.waiting) {
     try {
       await registration.update();
@@ -88,7 +108,7 @@ export async function settleServiceWorkerStartup(
   await waitForInstallation(registration.installing);
 
   const waiting = registration.waiting;
-  if (waiting) {
+  if (waiting && hadActiveWorker) {
     const controllerChanged = waitForControllerChange(container, activationTimeoutMs);
     waiting.postMessage({
       protocolVersion: SERVICE_WORKER_PROTOCOL_VERSION,
@@ -100,8 +120,9 @@ export async function settleServiceWorkerStartup(
   }
 
   await container.ready;
-  const controller = container.controller;
-  if (controller === null) return "reload";
+  // A first registration claims this page from its activate handler; wait for that claim instead
+  // of reloading to become controlled.
+  const controller = await waitForControllerClaim(container, activationTimeoutMs);
   const activeBuildId = await readBuildIdentity(controller, activationTimeoutMs);
   if (activeBuildId !== expectedBuildId) throw new Error(`Service worker build mismatch: expected ${expectedBuildId}, received ${activeBuildId}`);
   return "ready";
