@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defineConfig, type Plugin } from "vite";
+import { createLogger, defineConfig, type Logger, type Plugin } from "vite";
 import { verifyEvent } from "nostr-tools/pure";
 import { builtInNappletBuildId, builtInNapplets } from "./vite.napplets.js";
 
@@ -140,16 +140,74 @@ const testLegacyServiceWorker = (): Plugin => ({
   }
 });
 
+const stripAnsi = (value: string): string => value.replace(/\u001b\[[0-9;]*m/g, "");
+
+const quietDevLogger = (): { readonly logger: Logger; setQuiet(value: boolean): void } => {
+  const infoLogger = createLogger("info");
+  const errorLogger = createLogger("error");
+  let quiet = false;
+  const logger: Logger = {
+    info(message, options) {
+      if (!quiet) {
+        infoLogger.info(message, options);
+        return;
+      }
+      const plain = stripAnsi(message).trim();
+      const local = /Local:\s*(https?:\/\/\S+)/.exec(plain);
+      if (local) {
+        process.stdout.write(`Shell: ${local[1] ?? plain}\n`);
+        return;
+      }
+      // The root dev watcher reports which Napplet artifact changed.
+      if (plain === "napplet artifact changed, reloading shell") return;
+      const update = /^(?:\(client\)\s*)?(page reload|hmr update)\s+(.+)$/.exec(plain);
+      if (update) {
+        const kind = update[1];
+        const target = update[2] ?? "";
+        if (kind === "page reload" && /(?:^|[/\\])napplets[/\\][^/\\]+[/\\]dist[/\\]/.test(target)) return;
+        process.stdout.write(`Updated shell (${kind}: ${target})\n`);
+        return;
+      }
+      if (/server restarted|optimized dependencies changed/i.test(plain)) {
+        process.stdout.write(`Updated shell (${plain})\n`);
+      }
+    },
+    warn() {},
+    warnOnce() {},
+    error(message, options) {
+      errorLogger.error(quiet ? `[shell] ${message}` : message, options);
+    },
+    clearScreen(type) {
+      if (!quiet) infoLogger.clearScreen(type);
+    },
+    hasErrorLogged(error) {
+      return errorLogger.hasErrorLogged(error);
+    },
+    get hasWarned() {
+      return quiet ? errorLogger.hasWarned : infoLogger.hasWarned;
+    }
+  };
+  return { logger, setQuiet: (value: boolean) => { quiet = value; } };
+};
+
 export default defineConfig(({ mode }) => {
   const repositoryRoot = resolve(__dirname, "../..");
   // Built-in Napplet bytes define cache identity. Rebuilding any artifact therefore
   // produces a new worker and retires every cache that could contain old pixels.
   const currentBuildId = (): string => currentDevBuildId(repositoryRoot);
   const buildId = currentBuildId();
+  const quietLogger = quietDevLogger();
+  const quietLogLevel: Plugin = {
+    name: "platform-quiet-dev-logger",
+    configResolved(config) {
+      quietLogger.setQuiet(config.logLevel === "error");
+    }
+  };
   return {
+    customLogger: quietLogger.logger,
     define: { __SHELL_BUILD_ID__: JSON.stringify(buildId) },
     base: mode === "pages" ? "/" : mode === "github" ? "/rocketshell/" : process.env.PLATFORM_BASE ?? "/",
-    plugins: [devServiceWorker(currentBuildId), testBlossomServer(), testResourceServer(), testLegacyServiceWorker(), builtInNapplets(repositoryRoot)],
+    plugins: [quietLogLevel, devServiceWorker(currentBuildId), testBlossomServer(), testResourceServer(), testLegacyServiceWorker(), builtInNapplets(repositoryRoot)],
     build: {
       sourcemap: true,
       rollupOptions: {

@@ -8,7 +8,7 @@
     "test": "vitest run",
     "test:browser": "playwright test",
     "test:conformance": "pnpm --filter '@platform/*-napplet' test:conformance",
-    "dev": "pnpm --filter '@platform/*-napplet' build && pnpm --parallel --filter '@platform/*-napplet' --filter @platform/shell dev"
+    "dev": "node scripts/dev.mjs"
   },
   "devDependencies": {
     "@napplet/conformance": "0.16.1",
