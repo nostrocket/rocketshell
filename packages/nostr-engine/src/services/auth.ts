@@ -3,6 +3,6 @@ import { accounts } from "./accounts.js";
 import { relayPool } from "./relay-pool.js";
 import { telemetry } from "./telemetry.js";
 
-/** Answers NIP-42 challenges for every relay the pool opens, and re-authenticates on account change. */
+/** Disconnects any relay that sends a NIP-42 challenge instead of asking the user to sign it. */
 export const relayAuthenticator: RelayAuthenticator =
   createRelayAuthenticator(relayPool, accounts, undefined, telemetry);

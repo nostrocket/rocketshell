@@ -4,41 +4,56 @@ import { describe, expect, it, vi } from "vitest";
 import { createRelayAuthenticator, type AccountController } from "../src/index.js";
 import { createPlatformTelemetry } from "@project/platform-nap-contract";
 
-describe("relay authentication", () => {
-  it("uses current account once for each relay challenge and tears down", async () => {
-    const challenge$ = new BehaviorSubject<string | null>(null);
+const createRelay = (url: string, challenge: string | null = null) => {
+  const challenge$ = new BehaviorSubject<string | null>(challenge);
+  const close = vi.fn();
+  const authenticate = vi.fn(async () => ({ from: url, ok: true, message: "authenticated" }));
+  return {
+    url, challenge$, close, authenticate,
+    connected$: new BehaviorSubject(false),
+    attempts$: new BehaviorSubject(0),
+    get challenge() { return challenge$.value; }
+  };
+};
+
+const createPool = (initial: ReturnType<typeof createRelay>[] = []) => {
+  const remove = vi.fn((relay: ReturnType<typeof createRelay>) => { relays.delete(relay.url); });
+  const relays = new Map(initial.map((relay) => [relay.url, relay]));
+  const pool = { relays, add$: new Subject<ReturnType<typeof createRelay>>(), remove };
+  return pool;
+};
+
+describe("relay challenge handling", () => {
+  it("disconnects a challenged relay once and never asks for a signature", async () => {
+    const relay = createRelay("wss://relay.example/");
+    const pool = createPool();
     const sign = vi.fn(async (_template: EventTemplate) => ({ id: "signed" }) as NostrEvent);
-    const authenticate = vi.fn(async (signer: { signEvent(template: EventTemplate): Promise<NostrEvent> | NostrEvent }) => {
-      await signer.signEvent({ kind: 22242, created_at: 1, content: "", tags: [] });
-      return { from: "wss://relay.example/", ok: true, message: "authenticated" };
-    });
-    const relay = { url: "wss://relay.example/", challenge$, connected$: new BehaviorSubject(false), attempts$: new BehaviorSubject(0), get challenge() { return challenge$.value; }, authenticate };
-    const additions = new Subject<typeof relay>();
-    const pool = { relays: new Map(), add$: additions };
     const accounts = { manager: { active: {}, active$: new BehaviorSubject({}) }, generation: 0, sign } as unknown as AccountController;
     const telemetry = createPlatformTelemetry();
     const authenticator = createRelayAuthenticator(pool as never, accounts, undefined, telemetry);
-    additions.next(relay);
-    challenge$.next("challenge-1"); challenge$.next("challenge-1");
-    await vi.waitFor(() => expect(authenticate).toHaveBeenCalledOnce());
-    expect(sign).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(telemetry.snapshot()).toContainEqual(expect.objectContaining({ name: "relay.authentication", value: 1 })));
-    authenticator.close(); challenge$.next("challenge-2");
-    expect(authenticate).toHaveBeenCalledOnce();
+    pool.add$.next(relay);
+    relay.challenge$.next("challenge-1"); relay.challenge$.next("challenge-1");
+    expect(pool.remove).toHaveBeenCalledOnce();
+    expect(pool.remove).toHaveBeenCalledWith(relay, false);
+    expect(relay.close).toHaveBeenCalledOnce();
+    expect(relay.authenticate).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(telemetry.snapshot()).not.toContainEqual(expect.objectContaining({ name: "relay.authentication" }));
+    authenticator.close(); relay.challenge$.next("challenge-2");
+    expect(pool.remove).toHaveBeenCalledOnce();
+    expect(relay.close).toHaveBeenCalledOnce();
   });
 
-  it("waits for an account when a challenge arrives signed out", async () => {
-    const challenge$ = new BehaviorSubject<string | null>("challenge");
-    const authenticate = vi.fn(async () => ({ from: "wss://relay.example/", ok: true, message: "authenticated" }));
-    const relay = { url: "wss://relay.example/", challenge$, connected$: new BehaviorSubject(false), attempts$: new BehaviorSubject(0), get challenge() { return challenge$.value; }, authenticate };
-    const pool = { relays: new Map([[relay.url, relay]]), add$: new Subject() };
-    const active$ = new BehaviorSubject<unknown>(undefined);
-    const manager = { active: undefined as unknown, active$ };
-    const accounts = { manager, generation: 0, sign: vi.fn(async () => ({ id: "signed" })) } as unknown as AccountController;
+  it("disconnects an already challenged relay when first watched while signed out", () => {
+    const relay = createRelay("wss://relay.example/", "challenge");
+    const pool = createPool([relay]);
+    const sign = vi.fn(async () => ({ id: "signed" }));
+    const accounts = { manager: { active: undefined, active$: new BehaviorSubject(undefined) }, generation: 0, sign } as unknown as AccountController;
     const authenticator = createRelayAuthenticator(pool as never, accounts);
-    expect(authenticate).not.toHaveBeenCalled();
-    manager.active = {}; active$.next(manager.active);
-    await vi.waitFor(() => expect(authenticate).toHaveBeenCalledOnce());
+    expect(pool.remove).toHaveBeenCalledWith(relay, false);
+    expect(relay.close).toHaveBeenCalledOnce();
+    expect(relay.authenticate).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
     authenticator.close();
   });
 });
