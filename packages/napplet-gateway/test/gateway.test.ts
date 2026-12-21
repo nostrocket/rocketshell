@@ -282,4 +282,94 @@ describe("package gateway", () => {
     expect(element.remove).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
   });
+  it("announces the opening motion once at first reveal", async () => {
+    const store = new MemoryPackageStore(); const input = await fixture();
+    await new PackageInstaller(store, () => true).install(input.event, input.inputs);
+    const elements: Array<{ append: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn>; className: string; hidden: boolean; dataset: Record<string, string>; style: Record<string, string>; hiddenInitially?: boolean }> = [];
+    const iframes: Array<{ setAttribute: ReturnType<typeof vi.fn>; dataset: Record<string, string>; contentWindow: object; title: string; srcdoc: string; focus: ReturnType<typeof vi.fn>; onload: null | (() => void) }> = [];
+    vi.stubGlobal("document", { createElement: vi.fn((tag: string) => {
+      if (tag === "article") {
+        const element = { append: vi.fn(), remove: vi.fn(), className: "", hidden: false, dataset: {} as Record<string, string>, style: {} as Record<string, string> };
+        elements.push(element); return element;
+      }
+      if (tag === "button") return { append: vi.fn(), className: "", textContent: "", dataset: {}, setAttribute: vi.fn(), addEventListener: vi.fn(), type: "" };
+      if (tag === "iframe") {
+        const iframe = { setAttribute: vi.fn(), dataset: {}, contentWindow: {}, title: "", srcdoc: "", focus: vi.fn(), onload: null as null | (() => void) };
+        iframes.push(iframe); return iframe;
+      }
+      return { append: vi.fn(), className: "", textContent: "" };
+    }) });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    const manager = new NappletWindowManager(store, {
+      register: vi.fn(), waitUntilReady: vi.fn(async () => {}), unregister: vi.fn()
+    }, { append: vi.fn() } as unknown as HTMLElement, "/shell/");
+    const open = vi.fn();
+    manager.setWindowMotion({ open });
+    const first = await manager.create("hello/world", false);
+    expect(open).not.toHaveBeenCalled();
+    iframes[0]!.onload?.();
+    expect(open).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledWith(first);
+    manager.show(first.identity.windowId);
+    manager.focus(first.identity.windowId);
+    expect(open).toHaveBeenCalledOnce();
+
+    const second = await manager.create("hello/world", false, { deferLayout: true });
+    iframes[1]!.onload?.();
+    expect(elements[1]!.hidden).toBe(true);
+    expect(open).toHaveBeenCalledOnce();
+    manager.show(second.identity.windowId);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(second);
+    manager.close(); vi.unstubAllGlobals();
+  });
+  it("defers element removal until close motion settles and bypasses it on teardown", async () => {
+    const store = new MemoryPackageStore(); const input = await fixture();
+    await new PackageInstaller(store, () => true).install(input.event, input.inputs);
+    const elements: Array<{ append: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn>; className: string; hidden: boolean; dataset: Record<string, string>; style: Record<string, string> }> = [];
+    const iframes: Array<{ setAttribute: ReturnType<typeof vi.fn>; dataset: Record<string, string>; contentWindow: object; title: string; srcdoc: string; focus: ReturnType<typeof vi.fn>; onload: null | (() => void) }> = [];
+    vi.stubGlobal("document", { createElement: vi.fn((tag: string) => {
+      if (tag === "article") {
+        const element = { append: vi.fn(), remove: vi.fn(), className: "", hidden: false, dataset: {} as Record<string, string>, style: {} as Record<string, string> };
+        elements.push(element); return element;
+      }
+      if (tag === "button") return { append: vi.fn(), className: "", textContent: "", dataset: {}, setAttribute: vi.fn(), addEventListener: vi.fn(), type: "" };
+      if (tag === "iframe") {
+        const iframe = { setAttribute: vi.fn(), dataset: {}, contentWindow: {}, title: "", srcdoc: "", focus: vi.fn(), onload: null as null | (() => void) };
+        iframes.push(iframe); return iframe;
+      }
+      return { append: vi.fn(), className: "", textContent: "" };
+    }) });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    const unregister = vi.fn();
+    const manager = new NappletWindowManager(store, {
+      register: vi.fn(), waitUntilReady: vi.fn(async () => {}), unregister
+    }, { append: vi.fn() } as unknown as HTMLElement, "/shell/");
+    const release: Array<() => void> = [];
+    const closing = vi.fn(() => new Promise<void>((resolve) => { release.push(resolve); }));
+    const cancel = vi.fn();
+    manager.setWindowMotion({ closing, cancel });
+
+    const first = await manager.create("hello/world", false);
+    iframes[0]!.onload?.();
+    manager.destroy(first.identity.windowId);
+    expect(manager.listWindowIds()).toEqual([]);
+    expect(unregister).toHaveBeenCalledOnce();
+    expect(closing).toHaveBeenCalledWith(first);
+    expect(elements[0]!.remove).not.toHaveBeenCalled();
+    release[0]!();
+    await vi.waitFor(() => expect(elements[0]!.remove).toHaveBeenCalledOnce());
+
+    const second = await manager.create("hello/world", false);
+    iframes[1]!.onload?.();
+    manager.destroy(second.identity.windowId);
+    expect(elements[1]!.remove).not.toHaveBeenCalled();
+    manager.close();
+    expect(cancel).toHaveBeenCalledWith(second);
+    expect(elements[1]!.remove).toHaveBeenCalledOnce();
+    release[1]!();
+    await Promise.resolve();
+    expect(elements[1]!.remove).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+  });
 });

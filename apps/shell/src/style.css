@@ -578,6 +578,8 @@ p { margin: 0; }
   box-shadow: var(--shadow-window);
 }
 .napplet-window[hidden] { display: none; }
+.napplet-window[data-window-motion="opening"] { will-change: transform, opacity; }
+.napplet-window[data-window-closing="true"] { position: fixed; z-index: 8; pointer-events: none; }
 .napplet-window-toolbar { display: flex; align-items: center; gap: .25rem; min-height: 2.4rem; padding: 0 .45rem 0 .8rem; cursor: grab; touch-action: none; }
 .napplet-window-toolbar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .napplet-window-title { min-width: 0; margin-right: auto; overflow: hidden; color: var(--text-soft); font-size: .76rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }

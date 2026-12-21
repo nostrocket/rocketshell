@@ -7,6 +7,7 @@ import { gsap } from "gsap";
 import { DEFAULT_SHELL_SETTINGS } from "./platform.js";
 import { createSettingsView, createThemeController, resolveTheme, type SettingsView } from "./settings-view.js";
 import { createWidgetGrid } from "./widget-layout.js";
+import { createWindowMotion } from "./window-motion.js";
 import { activateOpenWindow } from "./menu-window-activation.js";
 import { createWindowSessionStore, type WindowSession } from "./open-napplets-store.js";
 import { createSignedEventsView } from "./signed-events-view.js";
@@ -105,8 +106,9 @@ hardResetTrigger?.addEventListener("click", () => {
     window.alert("Shell reset failed. Open browser site settings and clear this site's data, then reload.");
   });
 });
+let restoringSession = true;
 const widgetGrid = windowsContainer
-  ? createWidgetGrid(windowsContainer, reducedMotion, window.localStorage, screenNavigation ?? undefined)
+  ? createWidgetGrid(windowsContainer, reducedMotion, window.localStorage, screenNavigation ?? undefined, () => restoringSession)
   : null;
 let loadingTimeline: gsap.core.Timeline | null = null;
 let accountTimeline: gsap.core.Timeline | null = null;
@@ -377,6 +379,7 @@ const settleLoading = (state: "success" | "error"): void => {
 };
 
 void bootstrap().then(async (platform) => {
+  platform.windows.setWindowMotion(createWindowMotion({ reducedMotion, isRestoring: () => restoringSession }));
   const nappletConsoleView = consoleTrigger && consolePanel && consoleHeader && consoleClose && consoleClear && consoleTabs && consoleOutput && consoleEmpty
     ? createNappletConsoleView({ trigger: consoleTrigger, panel: consolePanel, header: consoleHeader, close: consoleClose, clear: consoleClear, tabs: consoleTabs, output: consoleOutput, empty: consoleEmpty }, platform.windows, platform.nappletConsole, reducedMotion)
     : null;
@@ -580,7 +583,6 @@ void bootstrap().then(async (platform) => {
   });
 
 
-  let restoringSession = true;
   const currentSession = (): WindowSession => {
     const windows = platform.windows.listWindowIds().flatMap((windowId) => {
       const managed = platform.windows.findByWindowId(windowId);

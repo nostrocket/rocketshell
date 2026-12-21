@@ -399,7 +399,8 @@ export const resolveRelocation = (
 
 const widgetElements = (container: HTMLElement): HTMLElement[] =>
   Array.from(container.children).filter((child): child is HTMLElement => child instanceof HTMLElement &&
-    child.classList.contains("napplet-window") && !child.hidden && child.dataset.layoutPending !== "true");
+    child.classList.contains("napplet-window") && !child.hidden &&
+    child.dataset.layoutPending !== "true" && child.dataset.windowClosing !== "true");
 
 const widgetKeys = (elements: readonly HTMLElement[]): ReadonlyMap<HTMLElement, string> => {
   const occurrences = new Map<string, number>();
@@ -452,7 +453,8 @@ export const createWidgetGrid = (
   container: HTMLElement,
   reducedMotion: MediaQueryList = window.matchMedia("(prefers-reduced-motion: reduce)"),
   storage: LayoutStorage = window.localStorage,
-  screenNavigation?: HTMLElement
+  screenNavigation?: HTMLElement,
+  isRestoring: () => boolean = () => false
 ): WidgetGridController => {
   let profile = profileForWidth(container.getBoundingClientRect().width);
   const storedLayouts = readStoredLayouts(storage);
@@ -822,8 +824,9 @@ export const createWidgetGrid = (
   };
 
   const animateLayout = (elements: readonly HTMLElement[]): void => {
-    if (reducedMotion.matches || elements.length === 0) return;
-    gsap.fromTo(elements, { autoAlpha: 0, scale: .985, filter: "blur(3px)" }, {
+    const targets = elements.filter((element) => element.dataset.windowMotion !== "opening");
+    if (reducedMotion.matches || isRestoring() || targets.length === 0) return;
+    gsap.fromTo(targets, { autoAlpha: 0, scale: .985, filter: "blur(3px)" }, {
       autoAlpha: 1,
       scale: 1,
       filter: "blur(0px)",
@@ -834,7 +837,7 @@ export const createWidgetGrid = (
   };
 
   const animateSurfaceReplacement = (elements: readonly HTMLElement[]): void => {
-    if (reducedMotion.matches || elements.length === 0) return;
+    if (reducedMotion.matches || isRestoring() || elements.length === 0) return;
     gsap.fromTo(elements, { autoAlpha: .72, scale: .99, filter: "blur(2px)" }, {
       autoAlpha: 1,
       scale: 1,
@@ -867,7 +870,7 @@ export const createWidgetGrid = (
     const moved = [...updates.keys()].filter((target) => target !== element);
     const before = new Map(moved.map((target) => [target, target.getBoundingClientRect()]));
     if (!commitRects(updates)) return false;
-    if (!reducedMotion.matches) {
+    if (!reducedMotion.matches && !isRestoring()) {
       for (const target of moved) {
         const previous = before.get(target);
         if (!previous) continue;
@@ -947,7 +950,7 @@ export const createWidgetGrid = (
         if (entry && entry[1].row !== rect.row) updates.set(entry[0], rect);
       });
       const before = new Map([...updates.keys()].map((element) => [element, element.getBoundingClientRect()]));
-      if (updates.size > 0 && commitRects(updates) && !reducedMotion.matches) {
+      if (updates.size > 0 && commitRects(updates) && !reducedMotion.matches && !isRestoring()) {
         for (const element of updates.keys()) {
           const previous = before.get(element);
           if (!previous) continue;
@@ -1290,7 +1293,7 @@ export const createWidgetGrid = (
   mutationObserver.observe(container, {
     childList: true,
     attributes: true,
-    attributeFilter: ["hidden", "data-layout-pending", "data-replaces-window-id"],
+    attributeFilter: ["hidden", "data-layout-pending", "data-replaces-window-id", "data-window-closing"],
     subtree: true
   });
   const resizeObserver = new ResizeObserver(([entry]) => {

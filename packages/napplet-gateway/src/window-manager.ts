@@ -38,11 +38,35 @@ export interface CreateWindowOptions {
   readonly deferLayout?: boolean;
 }
 
+export interface DestroyWindowOptions {
+  /** Skip the close presentation and remove the element synchronously (used during teardown). */
+  readonly immediate?: boolean;
+}
+
+/**
+ * Optional presentation hooks owned by the host shell. The gateway never imports animation
+ * code; the shell supplies this adapter so motion stays a shell concern.
+ */
+export interface WindowMotion {
+  /** Called once when a newly created window is first revealed to the user. */
+  open?(window: ManagedNappletWindow): void;
+  /**
+   * Called when a live window is destroyed. Logical teardown has already completed.
+   * Returning a promise defers element removal until the close presentation settles.
+   */
+  closing?(window: ManagedNappletWindow): void | Promise<void>;
+  /** Cancels any in-flight close presentation before the manager removes the element itself. */
+  cancel?(window: ManagedNappletWindow): void;
+}
+
 export class NappletWindowManager {
   readonly #windows = new Map<string, ManagedNappletWindow>();
   readonly #creating = new Map<string, Promise<ManagedNappletWindow>>();
   readonly #changeListeners = new Set<() => void>();
+  readonly #revealed = new Set<string>();
+  readonly #closing = new Map<string, { readonly managed: ManagedNappletWindow; readonly remove: () => void }>();
   #focusedWindowId: string | undefined;
+  #motion: WindowMotion | undefined;
   #closed = false;
 
   constructor(private readonly store: PackageStore, private readonly bridge: WindowBridge, private readonly container: HTMLElement, private readonly applicationBase: string, private readonly telemetry: PlatformTelemetry = NOOP_TELEMETRY, private readonly readyTimeoutMs = 10_000) {}
@@ -63,6 +87,10 @@ export class NappletWindowManager {
 
   get focusedWindowId(): string | undefined { return this.#focusedWindowId; }
 
+  setWindowMotion(motion: WindowMotion | undefined): void {
+    this.#motion = motion;
+  }
+
   setLaunchDescriptor(windowId: string, launch: WindowLaunchDescriptor): void {
     const managed = this.#windows.get(windowId);
     if (!managed) return;
@@ -78,8 +106,10 @@ export class NappletWindowManager {
   show(windowId: string): void {
     const target = this.#windows.get(windowId);
     if (!target) return;
+    const wasHidden = target.element.hidden;
     target.element.hidden = false;
     delete target.element.dataset.layoutPending;
+    if (wasHidden) this.#announceOpen(target);
     this.#notifyWindowsChanged();
   }
 
@@ -178,6 +208,8 @@ export class NappletWindowManager {
         if (!options.deferLayout) {
           element.hidden = false;
           delete element.dataset.layoutPending;
+          const opened = this.#windows.get(windowId);
+          if (opened) this.#announceOpen(opened);
         }
       };
       iframe.srcdoc = await response.text();
@@ -201,14 +233,16 @@ export class NappletWindowManager {
         this.#notifyWindowsChanged();
         this.telemetry.record("window.active", -1, { dTag: installation.dTag });
       }
+      this.#revealed.delete(windowId);
       this.bridge.unregister(windowId); element.remove(); throw error;
     }
   }
 
-  destroy(windowId: string): void {
+  destroy(windowId: string, options: DestroyWindowOptions = {}): void {
     const managed = this.#windows.get(windowId);
     if (!managed) return;
     this.#windows.delete(windowId);
+    this.#revealed.delete(windowId);
     const replacedWindowId = managed.replacesWindowId;
     const replaced = replacedWindowId ? this.#windows.get(replacedWindowId) : undefined;
     if (replaced) {
@@ -218,7 +252,7 @@ export class NappletWindowManager {
       replaced.element.hidden = false;
       delete replaced.element.dataset.layoutPending;
     }
-    managed.resources.close(); this.bridge.unregister(windowId); managed.element.remove();
+    managed.resources.close(); this.bridge.unregister(windowId);
     if (this.#focusedWindowId === windowId) {
       this.#focusedWindowId = replaced?.identity.windowId;
       if (!replaced) for (const candidate of this.#windows.values()) candidate.element.hidden = false;
@@ -226,12 +260,60 @@ export class NappletWindowManager {
     this.#notifyWindowsChanged();
     this.telemetry.record("window.active", -1, { dTag: managed.identity.dTag });
     this.telemetry.record("subscription.cleanup", 1, { operation: "window-destroy" });
+    this.#scheduleRemoval(windowId, managed, options.immediate === true);
+  }
+
+  #announceOpen(managed: ManagedNappletWindow): void {
+    const { windowId } = managed.identity;
+    if (this.#revealed.has(windowId)) return;
+    this.#revealed.add(windowId);
+    try {
+      this.#motion?.open?.(managed);
+    } catch (error) {
+      console.error("Window open motion failed", error);
+    }
+  }
+
+  #scheduleRemoval(windowId: string, managed: ManagedNappletWindow, immediate: boolean): void {
+    let removed = false;
+    const remove = (): void => {
+      if (removed) return;
+      removed = true;
+      this.#closing.delete(windowId);
+      managed.element.remove();
+    };
+    if (immediate) {
+      remove();
+      return;
+    }
+    let pending: void | Promise<void>;
+    try {
+      pending = this.#motion?.closing?.(managed);
+    } catch (error) {
+      console.error("Window close motion failed", error);
+      remove();
+      return;
+    }
+    if (pending && typeof pending.then === "function") {
+      this.#closing.set(windowId, { managed, remove });
+      void pending.then(remove, remove);
+      return;
+    }
+    remove();
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    for (const windowId of [...this.#windows.keys()]) this.destroy(windowId);
+    for (const pending of [...this.#closing.values()]) {
+      try {
+        this.#motion?.cancel?.(pending.managed);
+      } catch (error) {
+        console.error("Window close motion cancellation failed", error);
+      }
+      pending.remove();
+    }
+    for (const windowId of [...this.#windows.keys()]) this.destroy(windowId, { immediate: true });
     this.#changeListeners.clear();
   }
 }

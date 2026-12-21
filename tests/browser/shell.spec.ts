@@ -1106,3 +1106,48 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await expect.poll(() => frame.locator("html").evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
+
+test("animates Napplet window open and close and respects reduced motion", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await page.evaluate(() => {
+    const seen = { opening: false, closing: false };
+    (window as unknown as { __windowMotionSeen: typeof seen }).__windowMotionSeen = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (!(record.target instanceof HTMLElement)) continue;
+        if (record.target.dataset.windowMotion === "opening") seen.opening = true;
+        if (record.target.dataset.windowClosing === "true") seen.closing = true;
+      }
+    }).observe(document.querySelector("#windows")!, { subtree: true, attributes: true, attributeFilter: ["data-window-motion", "data-window-closing"] });
+  });
+
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
+  const iframe = page.locator('iframe[title="navigate-problem-tree"]');
+  await expect(iframe).toBeVisible();
+  const windowLocator = page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])');
+  await expect.poll(() => windowLocator.evaluate((element) => ({
+    motion: element.dataset.windowMotion,
+    transform: element.style.transform,
+    opacity: element.style.opacity,
+    visibility: element.style.visibility
+  }))).toEqual({ motion: undefined, transform: "", opacity: "", visibility: "" });
+  expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { opening: boolean } }).__windowMotionSeen.opening)).toBe(true);
+
+  await windowLocator.locator(".napplet-window-close").click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { closing: boolean } }).__windowMotionSeen.closing)).toBe(true);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null")?.windows?.some((item: { dTag?: string }) => item.dTag === "navigate-problem-tree") ?? false)).toBe(false);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => {
+    const seen = { opening: false, closing: false };
+    (window as unknown as { __windowMotionSeen: typeof seen }).__windowMotionSeen = seen;
+  });
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
+  await expect(iframe).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { opening: boolean } }).__windowMotionSeen.opening)).toBe(false);
+  await page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])').locator(".napplet-window-close").click();
+  expect(await page.locator('iframe[title="navigate-problem-tree"]').count()).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { closing: boolean } }).__windowMotionSeen.closing)).toBe(false);
+});
