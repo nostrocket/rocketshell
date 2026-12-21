@@ -21,8 +21,9 @@ import { settleServiceWorkerStartup } from "./service-worker-startup.js";
 
 declare const __SHELL_BUILD_ID__: string;
 
-const DEFAULT_DISCOVERY_RELAYS = ["wss://purplepag.es", "wss://relay.damus.io", "wss://nos.lol"] as const;
-const DEFAULT_NETWORK_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://bucket.coracle.social"] as const;
+/** wss://hypergolic.lol is the NOSTROCKET relay (strfry); it serves Nostrocket protocol kinds plus selected standard kinds. */
+const DEFAULT_DISCOVERY_RELAYS = ["wss://purplepag.es", "wss://relay.damus.io", "wss://nos.lol", "wss://hypergolic.lol"] as const;
+const DEFAULT_NETWORK_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://bucket.coracle.social", "wss://hypergolic.lol"] as const;
 const DEFAULT_BLOSSOM_SERVERS = ["https://blossom.primal.net"] as const;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 

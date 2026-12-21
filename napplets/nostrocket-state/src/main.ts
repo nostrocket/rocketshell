@@ -22,7 +22,7 @@ const number = new Intl.NumberFormat("en-US");
 const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-8)}`;
 const escapeHtml = (value: string) => value.replace(/[&<>\"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[char]!);
 /** Relays that actually carry rocket state, used as hints rather than trusted routes. */
-const RELAY_HINTS = ["wss://nos.lol", "wss://relay.routstr.com", "wss://relay.redsh1ft.com"];
+const RELAY_HINTS = ["wss://nos.lol", "wss://relay.routstr.com", "wss://relay.redsh1ft.com", "wss://hypergolic.lol"];
 let profiles = new Map<string, HolderProfile>();
 let avatarUrls = new Map<string, string>();
 let loadVersion = 0;
