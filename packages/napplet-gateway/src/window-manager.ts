@@ -1,6 +1,6 @@
 import { SubscriptionRegistry } from "@project/platform-nap-contract";
-import type { PlatformDomain } from "@project/platform-nap-contract";
 import { NOOP_TELEMETRY, type PlatformTelemetry } from "@project/platform-nap-contract";
+import { NAPPLET_KIND_NAMED, verifyArtifactBytes, type ManifestKind } from "@platform/napplet-manifest";
 import { artifactResponse } from "./response-builder.js";
 import type { PackageStore } from "./types.js";
 import { virtualNappletUrl } from "./virtual-url.js";
@@ -8,9 +8,14 @@ import { virtualNappletUrl } from "./virtual-url.js";
 export interface WindowIdentity {
   readonly windowId: string;
   readonly nonce: string;
-  readonly dTag: string;
-  readonly aggregateHash: string;
-  readonly requiredDomains: readonly PlatformDomain[];
+  readonly catalogId: string;
+  readonly artifactHash: string;
+  readonly kind: ManifestKind;
+  /** Display-only d tag for named manifests; omitted for root and snapshot manifests. */
+  readonly dTag?: string;
+  readonly requiredDomains: readonly string[];
+  readonly optionalDomains: readonly string[];
+  readonly exposedDomains: readonly string[];
   readonly source: Window;
 }
 
@@ -32,6 +37,7 @@ export interface ManagedNappletWindow {
 
 export type WindowLaunchDescriptor =
   | { readonly type: "direct"; readonly coordinate: string }
+  | { readonly type: "installed"; readonly catalogId: string }
   | { readonly type: "intent"; readonly sender: string; readonly convention: string; readonly payload?: unknown };
 
 export interface CreateWindowOptions {
@@ -71,10 +77,10 @@ export class NappletWindowManager {
 
   constructor(private readonly store: PackageStore, private readonly bridge: WindowBridge, private readonly container: HTMLElement, private readonly applicationBase: string, private readonly telemetry: PlatformTelemetry = NOOP_TELEMETRY, private readonly readyTimeoutMs = 10_000) {}
 
-  findByDTag(dTag: string, aggregateHash?: string): ManagedNappletWindow | undefined {
+  findByCatalogId(catalogId: string, artifactHash?: string): ManagedNappletWindow | undefined {
     return [...this.#windows.values()].find((window) =>
-      window.identity.dTag === dTag
-      && (aggregateHash === undefined || window.identity.aggregateHash === aggregateHash));
+      window.identity.catalogId === catalogId
+      && (artifactHash === undefined || window.identity.artifactHash === artifactHash));
   }
 
   findByWindowId(windowId: string): ManagedNappletWindow | undefined {
@@ -139,19 +145,22 @@ export class NappletWindowManager {
     for (const listener of this.#changeListeners) listener();
   }
 
-  async create(dTag: string, reusePending = true, options: CreateWindowOptions = {}): Promise<ManagedNappletWindow> {
+  async create(catalogId: string, reusePending = true, options: CreateWindowOptions = {}): Promise<ManagedNappletWindow> {
     if (this.#closed) throw new Error("Window manager closed");
-    const pending = reusePending ? this.#creating.get(dTag) : undefined;
+    const pending = reusePending ? this.#creating.get(catalogId) : undefined;
     if (pending) return pending;
-    const creating = this.#create(dTag, options);
-    if (reusePending) this.#creating.set(dTag, creating);
+    const creating = this.#create(catalogId, options);
+    if (reusePending) this.#creating.set(catalogId, creating);
     try { return await creating; }
-    finally { if (reusePending && this.#creating.get(dTag) === creating) this.#creating.delete(dTag); }
+    finally { if (reusePending && this.#creating.get(catalogId) === creating) this.#creating.delete(catalogId); }
   }
 
-  async #create(dTag: string, options: CreateWindowOptions): Promise<ManagedNappletWindow> {
-    const installation = await this.store.getActive(dTag);
+  async #create(catalogId: string, options: CreateWindowOptions): Promise<ManagedNappletWindow> {
+    const installation = await this.store.getActive(catalogId);
     if (!installation) throw new Error("No active verified installation");
+    if (installation.catalogId !== catalogId) throw new Error("Active installation catalog identity mismatch");
+    const manifest = installation.manifest;
+    const displayLabel = manifest.title ?? (manifest.kind === NAPPLET_KIND_NAMED ? manifest.dTag : installation.catalogId);
     const element = document.createElement("article");
     element.className = "napplet-window";
     element.hidden = true;
@@ -161,7 +170,7 @@ export class NappletWindowManager {
     toolbar.className = "napplet-window-toolbar";
     const title = document.createElement("span");
     title.className = "napplet-window-title";
-    title.textContent = installation.manifest.title ?? installation.dTag;
+    title.textContent = displayLabel;
     const closeButton = document.createElement("button");
     closeButton.className = "napplet-window-close";
     closeButton.type = "button";
@@ -174,7 +183,9 @@ export class NappletWindowManager {
     fullscreenButton.setAttribute("aria-label", `Fullscreen ${title.textContent}`);
     const iframe = document.createElement("iframe");
     iframe.setAttribute("sandbox", "allow-scripts");
-    iframe.title = dTag;
+    // Preserve the named manifest's display-only d tag on the iframe title; root and
+    // snapshot manifests have no d tag and fall back to their display label.
+    iframe.title = manifest.kind === NAPPLET_KIND_NAMED ? manifest.dTag : displayLabel;
     const windowId = crypto.randomUUID(); const nonce = crypto.randomUUID();
     element.dataset.windowId = windowId;
     closeButton.dataset.windowId = windowId;
@@ -184,22 +195,35 @@ export class NappletWindowManager {
     this.container.append(element);
     const source = iframe.contentWindow;
     if (!source) { element.remove(); throw new Error("Iframe browsing context unavailable"); }
-    const identity: WindowIdentity = { windowId, nonce, dTag: installation.dTag, aggregateHash: installation.aggregateHash, requiredDomains: installation.manifest.requires, source };
+    const identity: WindowIdentity = {
+      windowId,
+      nonce,
+      catalogId: installation.catalogId,
+      artifactHash: installation.artifactHash,
+      kind: manifest.kind,
+      ...(manifest.kind === NAPPLET_KIND_NAMED ? { dTag: manifest.dTag } : {}),
+      requiredDomains: manifest.requiredDomains,
+      optionalDomains: manifest.optionalDomains,
+      exposedDomains: installation.exposedDomains,
+      source,
+    };
     try {
       await this.bridge.register(identity);
-      // Fetch occurs under controlled shell client. Opaque iframe navigations bypass
-      // service-worker routing in Chromium, so verified response becomes srcdoc.
-      const virtualUrl = virtualNappletUrl(this.applicationBase, identity.dTag, identity.aggregateHash, installation.manifest.entrypoint);
-      let response: Response;
+      // Fetch occurs under the controlled shell client. Opaque iframe navigations bypass
+      // service-worker routing in Chromium, so the verified response becomes srcdoc.
+      const virtualUrl = virtualNappletUrl(this.applicationBase, identity.catalogId, identity.artifactHash);
+      let fetchedBytes: Uint8Array | undefined;
       try {
-        response = await fetch(virtualUrl, { cache: "no-store", credentials: "same-origin" });
+        const response = await fetch(virtualUrl, { cache: "no-store", credentials: "same-origin" });
+        if (response.ok) fetchedBytes = new Uint8Array(await response.arrayBuffer());
       } catch {
-        const artifact = installation.artifacts.find((item) => item.path === installation.manifest.entrypoint);
-        if (!artifact) throw new Error("Verified Napplet entrypoint unavailable");
-        const hostUrl = typeof location === "undefined" ? "http://localhost/" : location.href;
-        response = artifactResponse(artifact, installation.namespacePrelude, new URL("./", new URL(virtualUrl, hostUrl)).href, installation.artifacts);
+        fetchedBytes = undefined;
       }
-      if (!response.ok || !response.headers.get("content-security-policy")) throw new Error("Verified Napplet response unavailable");
+      const bytes = fetchedBytes ?? installation.artifact.bytes;
+      // Service-worker/gateway responses are untrusted until re-hashed against the manifest.
+      await verifyArtifactBytes(manifest, bytes);
+      const rendered = artifactResponse({ artifactHash: installation.artifactHash, mediaType: "text/html", bytes }, installation.namespacePrelude);
+      if (!rendered.ok || !rendered.headers.get("content-security-policy")) throw new Error("Verified Napplet response unavailable");
       iframe.dataset.virtualUrl = virtualUrl;
       // Navigation occurs only after authenticated identity registration.
       iframe.onload = () => {
@@ -212,7 +236,7 @@ export class NappletWindowManager {
           if (opened) this.#announceOpen(opened);
         }
       };
-      iframe.srcdoc = await response.text();
+      iframe.srcdoc = await rendered.text();
       const bridgeReady = this.bridge.waitUntilReady(identity);
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const ready = Promise.race([
@@ -224,14 +248,14 @@ export class NappletWindowManager {
       const managed: ManagedNappletWindow = { identity, element, iframe, resources: new SubscriptionRegistry(), ready };
       this.#windows.set(windowId, managed);
       this.#notifyWindowsChanged();
-      this.telemetry.record("window.active", 1, { dTag: identity.dTag });
+      this.telemetry.record("window.active", 1, { catalogId: identity.catalogId });
       await ready;
       return managed;
     } catch (error) {
       iframe.onload = null;
       if (this.#windows.delete(windowId)) {
         this.#notifyWindowsChanged();
-        this.telemetry.record("window.active", -1, { dTag: installation.dTag });
+        this.telemetry.record("window.active", -1, { catalogId: installation.catalogId });
       }
       this.#revealed.delete(windowId);
       this.bridge.unregister(windowId); element.remove(); throw error;
@@ -258,7 +282,7 @@ export class NappletWindowManager {
       if (!replaced) for (const candidate of this.#windows.values()) candidate.element.hidden = false;
     }
     this.#notifyWindowsChanged();
-    this.telemetry.record("window.active", -1, { dTag: managed.identity.dTag });
+    this.telemetry.record("window.active", -1, { catalogId: managed.identity.catalogId });
     this.telemetry.record("subscription.cleanup", 1, { operation: "window-destroy" });
     this.#scheduleRemoval(windowId, managed, options.immediate === true);
   }

@@ -12,6 +12,7 @@
     "@napplet/core": "0.31.1",
     "@napplet/nap": "0.31.1",
     "@platform/napplet-gateway": "workspace:*",
+    "@platform/napplet-manifest": "workspace:*",
     "@platform/nostr-engine": "workspace:*",
     "@project/platform-nap-contract": "workspace:*",
     "applesauce-common": "6.2.0",

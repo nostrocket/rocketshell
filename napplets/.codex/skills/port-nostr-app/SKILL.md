@@ -73,10 +73,11 @@ Replace app-owned infrastructure with the highest-level NAP that owns the user i
 
 If the port still contains a relay client, signer, direct storage layer, or direct network layer after this pass, assume the boundary is wrong until proven otherwise.
 
-Do not add `keys` to `requires` when local buttons, menus, text input, or
-click/tap controls let the napplet function without shell-managed key
-reservation. Treat key reservation as optional unless the port's core workflow
-cannot work without shell-owned reserved shortcuts.
+Do not add `keys` to `requires` (manifest `R` tags) when local buttons, menus,
+text input, or click/tap controls let the napplet function without shell-managed
+key reservation. Treat key reservation as optional unless the port's core
+workflow cannot work without shell-owned reserved shortcuts. Manifest `R`/`O`
+declarations are routing hints, never capability grants.
 
 ## Step 1 - Inventory The Existing App
 
@@ -172,8 +173,8 @@ features kept:
 features split/deferred:
 NAPs used:
 package/proposal gaps:
-requires:
-optional domains and fallbacks:
+requires (R):
+optional (O) domains and fallbacks:
 SDK helpers/imports:
 outbox reads:
 outbox publishes:

@@ -94,8 +94,10 @@ Default social/event boundary:
 - External bytes use `resource`; uploads use `upload`.
 - Cross-napplet handoff uses `inc` or `intent`. Record one stable, queryless
   convention identity such as `napplet:note/open`, `napplet:profile/open`, or
-  `napplet:dm/open`; archetype metadata emits one stable, queryless convention
-  identity in `['archetype', slug, convention]`.
+  `napplet:dm/open`. Current NIP-5D manifests advertise archetype roles with
+  `z` tags and accepted intents with matching `i` tags (convention plus ordered
+  advertised parameter names); never emit the legacy combined
+  `['archetype', slug, convention]` tag.
 - Keyboard shortcuts/action keybindings use `keys`.
 - Playback/now-playing uses `media`; notifications/badges use `notify`.
 - Settings/theme use `config` and `theme`.
@@ -125,9 +127,15 @@ decoded names, and a query with explicit payload throw synchronously; use a
 queryless topic with explicit payload for structured or non-text data.
 
 NAP-INTENT dispatches through `invoke(request)` or
-`open(archetype, payload?, opts?)`. Archetype routing and optional
-convention-based payload interpretation are orthogonal. Results contain required
-`ok`, `archetype`, `action`, and `handled` fields.
+`open(archetype, payload?, opts?)` using handlers derived from manifest `z`/`i`
+contracts. Archetype routing and optional convention-based payload
+interpretation are orthogonal; matching is exact equality over the stable
+convention with no prefix/wildcard/normalization. Catalog identifiers are opaque
+runtime-assigned values that distinguish publishers, kinds, and snapshots —
+never treat them as `d` tags, addresses, or instance ids. Delivery sender is
+derived by the runtime from the authenticated endpoint's verified manifest, and
+`default`/`choose` are reserved handler-selection names. Results contain
+required `ok`, `archetype`, `action`, and `handled` fields.
 
 Never put query text in manifest metadata. Subscriptions, manifest discovery,
 and routing keep exact matching without query parsing, prefix, wildcard,
@@ -199,7 +207,9 @@ layer to generated napplet code.
   repaint the whole UI. If theme is absent, use an explicit local fallback
   palette, including a page background; test both dark and light backgrounds.
 - Every hard requirement is declared with a bare domain name in the manifest
-  `requires` list, not `NAP-*`.
+  `R` tag (`requires` option in the Vite manifest plugin), not `NAP-*`. Optional
+  enhancements go in `O` (`optional` option) and must have fallback. `R`/`O` are
+  routing hints, not grants.
 - Do not add `keys` to `requires` when local buttons, menus, text input, or
   click/tap controls let the napplet function without shell-managed key
   reservation.

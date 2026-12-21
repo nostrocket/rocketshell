@@ -5,8 +5,8 @@ export type HostAuditRecord = Readonly<{
   id: string;
   timestamp: number;
   category: "acl" | "consent" | "unrouted-message";
-  dTag?: string;
-  aggregateHash?: string;
+  catalogId?: string;
+  artifactHash?: string;
   capability?: string;
   decision?: "allow" | "deny";
   reason: string;
@@ -17,7 +17,7 @@ export type HostAuditRecord = Readonly<{
 export interface HostAuditTrail {
   recordAcl(event: AclCheckEvent): void;
   recordUnrouted(info: { readonly type?: string; readonly reason: string }): void;
-  recordConsent(info: { readonly dTag?: string; readonly aggregateHash?: string; readonly operation: string; readonly allowed: boolean }): void;
+  recordConsent(info: { readonly catalogId?: string; readonly artifactHash?: string; readonly operation: string; readonly allowed: boolean }): void;
   snapshot(): readonly HostAuditRecord[];
   clear(): void;
 }
@@ -35,8 +35,10 @@ export function createHostAuditTrail(options: { readonly maximumRecords?: number
   return {
     recordAcl(event) {
       telemetry.record("acl.outcome", 1, { decision: event.decision, capability: event.capability });
+      // Explicit external boundary mapping: @kehto/runtime AclCheckEvent names the
+      // opaque catalog identifier "dTag" and the verified artifact hash "hash".
       append({
-        category: "acl", dTag: event.identity.dTag, aggregateHash: event.identity.hash,
+        category: "acl", catalogId: event.identity.dTag, artifactHash: event.identity.hash,
         capability: event.capability, decision: event.decision, reason: event.reason ?? "unspecified"
       });
     },
@@ -48,8 +50,8 @@ export function createHostAuditTrail(options: { readonly maximumRecords?: number
       telemetry.record("consent.outcome", 1, { decision: info.allowed ? "allow" : "deny", operation: info.operation });
       append({
         category: "consent", reason: "user-decision", decision: info.allowed ? "allow" : "deny",
-        operation: info.operation, ...(info.dTag ? { dTag: info.dTag } : {}),
-        ...(info.aggregateHash ? { aggregateHash: info.aggregateHash } : {})
+        operation: info.operation, ...(info.catalogId ? { catalogId: info.catalogId } : {}),
+        ...(info.artifactHash ? { artifactHash: info.artifactHash } : {})
       });
     },
     snapshot: () => Object.freeze(records.map((record) => Object.freeze({ ...record }))),

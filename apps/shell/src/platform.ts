@@ -1,7 +1,8 @@
 import { createShellBridge, originRegistry, type ShellBridge } from "@kehto/shell";
 import { createHostAuditTrail, createIntentPreferenceStore, createShellSettingsStore, createStorageConfigStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
-import { createManifestResolver, createPlatformShellAdapter, createRelayConfiguration, registerCoreServices, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
+import { createManifestResolver, createPlatformShellAdapter, createRelayConfiguration, registerCoreServices, toKehtoOriginIdentity, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
 import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, type CreateWindowOptions, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
+import { computeCatalogId, verifyManifestEvent } from "@platform/napplet-manifest";
 import {
   MAILBOX_LIST_KIND, accounts, blossomServers$, createAccountListEditor, fallbackBlossomServers$,
   fallbackLookupRelays$, fallbackRelays$, publisher, relayListPublishTargets, relayPolicy,
@@ -13,7 +14,7 @@ import { installFixture } from "./fixture.js";
 import { createReadyRegistry } from "./ready-registry.js";
 import { coordinateServiceWorkerUpdates, recordWorkerProtocolFailure } from "./service-worker-update.js";
 import { PlatformMetadataStore } from "./platform-metadata.js";
-import { requireWiredDomains } from "./domain-environment.js";
+import { resolveNappletDomains } from "./domain-environment.js";
 import { dockLauncherFromManifest, type DockLauncher } from "./dock-launchers.js";
 import { installBuiltInNapplets } from "./built-in-napplets.js";
 import { createNappletConsoleStore, parseNappletConsoleMessage, type NappletConsoleStore } from "./napplet-console-store.js";
@@ -39,11 +40,17 @@ class BrowserWindowBridge implements WindowBridge {
   readonly #ready = createReadyRegistry();
   constructor(private readonly shell: ShellBridge, private readonly wiredDomains: ReadonlySet<string>, private readonly wiredServices: ReadonlySet<string>, private readonly consoleStore: NappletConsoleStore) {}
   register(identity: WindowIdentity): void {
-    originRegistry.register(identity.source, identity.windowId, { dTag: identity.dTag, aggregateHash: identity.aggregateHash });
-    const domains = requireWiredDomains(identity.requiredDomains, this.wiredDomains);
+    // Explicit Kehto 0.20 boundary mapping: its origin registry names the opaque
+    // catalog identifier "dTag" and the verified artifact hash "aggregateHash".
+    const boundary = toKehtoOriginIdentity({ catalogId: identity.catalogId, artifactHash: identity.artifactHash });
+    originRegistry.register(identity.source, identity.windowId, { dTag: boundary.dTag, aggregateHash: boundary.aggregateHash });
+    const resolved = resolveNappletDomains(identity, this.wiredDomains);
+    if (resolved.missingRequiredDomains.length > 0) {
+      throw new Error(`Missing required Napplet domains: ${resolved.missingRequiredDomains.join(", ")}`);
+    }
     originRegistry.setEnvironment(identity.source, {
-      capabilities: { domains },
-      services: domains.filter((domain) => this.wiredServices.has(domain))
+      capabilities: { domains: resolved.exposedDomains },
+      services: resolved.exposedDomains.filter((domain) => this.wiredServices.has(domain))
     });
     this.#ready.register(identity.windowId);
   }
@@ -73,8 +80,8 @@ export interface BrowserPlatform {
   isEphemeralIdentity(): boolean;
   signOut(): void;
   dockLaunchers(): Promise<readonly DockLauncher[]>;
-  installAndOpen(coordinate: string): Promise<{ readonly dTag: string; readonly title: string; readonly windowId: string }>;
-  openInstalled(dTag: string, options?: CreateWindowOptions): Promise<{ readonly dTag: string; readonly title: string; readonly windowId: string }>;
+  installAndOpen(coordinate: string): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }>;
+  openInstalled(catalogId: string, options?: CreateWindowOptions): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }>;
   destroyWindow(windowId: string): void;
   authenticatedWindowIds(): readonly string[];
   telemetrySnapshot(): readonly PlatformMetricRecord[];
@@ -135,7 +142,7 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     resolveConfigScope: (windowId) => {
       const identity = windows?.findByWindowId(windowId)?.identity;
       if (!identity) return undefined;
-      return `${accounts.publicKey || "signed-out"}:${identity.dTag}:${identity.aggregateHash}`;
+      return `${accounts.publicKey || "signed-out"}:${identity.catalogId}:${identity.artifactHash}`;
     }
   });
   registerResourceService(shell.runtime, {
@@ -168,9 +175,9 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
       : request.type === "firewall-policy"
         ? "firewall-policy"
         : `sign-kind:${request.event?.kind ?? "unknown"}`;
-    const allowed = window.confirm(`Allow ${identity?.dTag ?? "Napplet"} to perform ${operation}?`);
+    const allowed = window.confirm(`Allow ${identity?.dTag ?? identity?.catalogId ?? "Napplet"} to perform ${operation}?`);
     audit.recordConsent({
-      ...(identity ? { dTag: identity.dTag, aggregateHash: identity.aggregateHash } : {}), operation, allowed
+      ...(identity ? { catalogId: identity.catalogId, artifactHash: identity.artifactHash } : {}), operation, allowed
     });
     request.resolve(allowed);
   });
@@ -209,13 +216,13 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     telemetry: telemetry,
     getDefaultHandler: (archetype) => intentPreferences.get(activeAccount(), archetype),
     chooseHandler: (archetype, candidates, sender) => {
-      const choices = candidates.map((candidate, index) => `${index + 1}. ${candidate.title ?? candidate.dTag}`).join("\n");
+      const choices = candidates.map((candidate, index) => `${index + 1}. ${candidate.title ?? candidate.id}`).join("\n");
       const answer = window.prompt(`${sender} wants to open ${archetype}. Choose handler:\n${choices}`);
       if (answer === null) return undefined;
       const selected = candidates[Number.parseInt(answer, 10) - 1];
       if (!selected) return undefined;
-      intentPreferences.set(activeAccount(), archetype, selected.dTag);
-      return selected.dTag;
+      intentPreferences.set(activeAccount(), archetype, selected.id);
+      return selected.id;
     },
     // Intent opens are ordinary shell navigation. Catalog resolution still validates
     // explicit targets; this shell does not add per-invocation consent.
@@ -256,23 +263,32 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     return new Promise<BrowserPlatform>(() => {});
   }
   const fixtureResourceUrl = new URL(`${import.meta.env.BASE_URL}fixture-resource.txt`, location.href).href;
-  const fixtureDTag = import.meta.env.VITE_INSTALL_FIXTURE === "true"
-    ? await installFixture(packageStore, fixtureResourceUrl)
+  const fixtureCatalogId = import.meta.env.VITE_INSTALL_FIXTURE === "true"
+    ? await installFixture(packageStore, fixtureResourceUrl, [...wiredDomains])
     : undefined;
-  const builtInDTags = await installBuiltInNapplets(packageStore, import.meta.env.BASE_URL, import.meta.env.DEV ? "napplets.dev.json" : "napplets.json");
+  const builtInCatalogIds = await installBuiltInNapplets(
+    packageStore,
+    import.meta.env.BASE_URL,
+    import.meta.env.DEV ? "napplets.dev.json" : "napplets.json",
+    {
+      wiredDomains: [...wiredDomains],
+      missingRequiredDomainPolicy: "reject",
+      onWarning: (warning) => console.warn(warning)
+    }
+  );
   for (const installation of await packageStore.listActive()) {
-    for (const archetype of installation.manifest.archetypes ?? []) intentResolver.notifyChanged(archetype.slug);
+    for (const archetype of installation.manifest.archetypes) intentResolver.notifyChanged(archetype);
   }
-  let fixturePending = fixtureDTag !== undefined;
+  let fixturePending = fixtureCatalogId !== undefined;
   const updates = coordinateServiceWorkerUpdates(registration, navigator.serviceWorker, {
     activeWindowCount: () => (windows?.listWindowIds().length ?? 0) + (fixturePending ? 1 : 0),
     closeWindows: () => windows?.close(),
     confirmActivation: () => !fixturePending && window.confirm("Platform update ready. Close active Napplet windows and reload now?"),
     reload: () => location.reload()
   });
-  const startupFixtures = [fixtureDTag].filter((dTag): dTag is string => dTag !== undefined);
+  const startupFixtures = [fixtureCatalogId].filter((catalogId): catalogId is string => catalogId !== undefined);
   if (startupFixtures.length > 0) {
-    void Promise.all(startupFixtures.map((dTag) => windows.create(dTag))).finally(() => { fixturePending = false; updates.check(); });
+    void Promise.all(startupFixtures.map((catalogId) => windows.create(catalogId))).finally(() => { fixturePending = false; updates.check(); });
   }
   let closed = false;
   return {
@@ -286,21 +302,41 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
       return (await packageStore.listActive())
         .map((record) => ({
           ...dockLauncherFromManifest(record, discoveryRelays, import.meta.env.BASE_URL),
-          builtIn: builtInDTags.includes(record.dTag)
+          builtIn: builtInCatalogIds.includes(record.catalogId)
         }));
     },
     async installAndOpen(coordinate) {
       const event = await resolveManifest(coordinate);
-      const installation = await installRemotePackage(packageStore, event, { allowHttpLocalhost: allowLocalPlaintext });
-      for (const archetype of installation.manifest.archetypes ?? []) intentResolver.notifyChanged(archetype.slug);
-      const managed = await windows.create(installation.dTag);
-      return { dTag: installation.dTag, title: installation.manifest.title ?? installation.dTag, windowId: managed.identity.windowId };
+      const verified = verifyManifestEvent(event);
+      const catalogId = await computeCatalogId(verified);
+      const active = await packageStore.getActive(catalogId);
+      const sameRecord = active !== undefined
+        && active.artifactHash === verified.manifest.artifactHash
+        && active.provenance.type === "remote"
+        && active.provenance.event.id === event.id;
+      if (sameRecord) {
+        const managed = await windows.create(catalogId);
+        const title = active.manifest.title ?? (active.manifest.kind === 35129 ? active.manifest.dTag : catalogId);
+        return { catalogId, title, windowId: managed.identity.windowId };
+      }
+      const installation = await installRemotePackage(packageStore, event, {
+        allowHttpLocalhost: allowLocalPlaintext,
+        wiredDomains: [...wiredDomains],
+        missingRequiredDomainPolicy: "reject",
+        onWarning: (warning) => console.warn(warning),
+        replaceExisting: active !== undefined && active.artifactHash === verified.manifest.artifactHash
+      });
+      for (const archetype of installation.manifest.archetypes) intentResolver.notifyChanged(archetype);
+      const managed = await windows.create(installation.catalogId);
+      const title = installation.manifest.title ?? (installation.manifest.kind === 35129 ? installation.manifest.dTag : installation.catalogId);
+      return { catalogId: installation.catalogId, title, windowId: managed.identity.windowId };
     },
-    async openInstalled(dTag, options) {
-      const installation = await packageStore.getActive(dTag);
+    async openInstalled(catalogId, options) {
+      const installation = await packageStore.getActive(catalogId);
       if (!installation) throw new Error("No active verified installation");
-      const managed = await windows.create(dTag, true, options);
-      return { dTag, title: installation.manifest.title ?? dTag, windowId: managed.identity.windowId };
+      const managed = await windows.create(catalogId, true, options);
+      const title = installation.manifest.title ?? (installation.manifest.kind === 35129 ? installation.manifest.dTag : catalogId);
+      return { catalogId, title, windowId: managed.identity.windowId };
     },
     destroyWindow: (windowId) => windows?.destroy(windowId),
     authenticatedWindowIds: () => shell.runtime.sessionRegistry.getAllEntries().map((entry) => entry.windowId),

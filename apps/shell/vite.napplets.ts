@@ -2,84 +2,211 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
+import { NAPPLET_KIND_NAMED, parseManifestStructure, type ManifestTemplate } from "../../packages/napplet-manifest/src/index.js";
 
-export interface BuiltInNappletMetadata {
+const SIDECAR_FILE = ".nip5a-manifest.json";
+
+export interface BuiltInArchetype {
+  readonly slug: string;
+  readonly convention: string;
+  readonly params: readonly string[];
+}
+
+interface PackageNappletMetadata {
   readonly dTag: string;
   readonly title?: string;
+  readonly description: string;
   readonly requires: readonly string[];
-  readonly archetypes?: readonly { readonly slug: string; readonly convention: string }[];
+  readonly optional?: readonly string[];
+  readonly archetypes?: readonly { readonly slug: string; readonly convention: string; readonly params?: readonly string[] }[];
 }
 
-interface BuiltInNapplet extends BuiltInNappletMetadata {
+export interface BuiltInNapplet {
   readonly name: string;
+  readonly dTag: string;
+  readonly title?: string;
+  readonly description: string;
+  readonly requires: readonly string[];
+  readonly optional: readonly string[];
+  readonly archetypes: readonly BuiltInArchetype[];
   readonly dist: string;
-  readonly files: readonly { readonly path: string; readonly sha256: string; readonly mediaType: string }[];
+  readonly artifactHash: string;
+  readonly template: ManifestTemplate;
 }
 
-const mediaTypes: Readonly<Record<string, string>> = {
-  html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript", json: "application/json",
-  svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-  webp: "image/webp", avif: "image/avif", ico: "image/x-icon", wasm: "application/wasm", txt: "text/plain",
-  xml: "application/xml", mp3: "audio/mpeg", mp4: "video/mp4", webm: "video/webm"
-};
+const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 const walk = (root: string, current = root): string[] => readdirSync(current, { withFileTypes: true }).flatMap((entry) => {
   const path = join(current, entry.name);
   return entry.isDirectory() ? walk(root, path) : [relative(root, path).split(sep).join("/")];
 });
 
-export const isRuntimeArtifact = (path: string): boolean => path !== ".nip5a-manifest.json";
+export const isRuntimeArtifact = (path: string): boolean => path === "index.html";
+
+const statExists = (path: string): boolean => existsSync(path) && statSync(path).isFile();
+
+const stringArray = (value: unknown, field: string, dTag: string): readonly string[] => {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.trim().length === 0)) {
+    throw new Error(`Built-in Napplet ${dTag} package metadata field "${field}" must be an array of non-empty strings`);
+  }
+  return [...value] as string[];
+};
+
+function parsePackageMetadata(raw: unknown, dirName: string): PackageNappletMetadata {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Built-in Napplet ${dirName} package.json is missing napplet metadata`);
+  }
+  const value = raw as Record<string, unknown>;
+  const dTag = value.dTag;
+  if (typeof dTag !== "string" || dTag.length === 0) throw new Error(`Built-in Napplet ${dirName} metadata requires a non-empty dTag`);
+  const description = value.description;
+  if (typeof description !== "string" || description.trim().length === 0) {
+    throw new Error(`Built-in Napplet ${dTag} metadata requires a plain-text description`);
+  }
+  const title = value.title;
+  if (title !== undefined && (typeof title !== "string" || title.trim().length === 0)) {
+    throw new Error(`Built-in Napplet ${dTag} metadata title must be a non-empty string`);
+  }
+  const requires = stringArray(value.requires ?? [], "requires", dTag);
+  const optional = value.optional === undefined ? [] : stringArray(value.optional, "optional", dTag);
+  const archetypesRaw = value.archetypes;
+  if (archetypesRaw !== undefined && !Array.isArray(archetypesRaw)) {
+    throw new Error(`Built-in Napplet ${dTag} metadata archetypes must be an array`);
+  }
+  const archetypes = (archetypesRaw ?? []).map((item): { slug: string; convention: string; params: string[] } => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Built-in Napplet ${dTag} metadata archetype entry is invalid`);
+    }
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.slug !== "string" || entry.slug.length === 0
+      || typeof entry.convention !== "string" || entry.convention.length === 0) {
+      throw new Error(`Built-in Napplet ${dTag} metadata archetype requires slug and convention`);
+    }
+    const params = entry.params === undefined ? [] : stringArray(entry.params, "archetypes.params", dTag);
+    return { slug: entry.slug, convention: entry.convention, params: [...params] };
+  });
+  return {
+    dTag,
+    ...(typeof title === "string" ? { title } : {}),
+    description,
+    requires,
+    optional,
+    archetypes
+  };
+}
+
+const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort();
+const sortedDomains = (values: readonly string[]): string[] => [...values].sort();
+
+function assertDomainsMatch(label: string, actual: readonly string[], expected: readonly string[], dTag: string): void {
+  if (JSON.stringify(sortedDomains(actual)) !== JSON.stringify(sortedDomains(expected))) {
+    throw new Error(`Built-in Napplet ${dTag} package metadata ${label} does not match generated sidecar: expected ${JSON.stringify(expected)}, found ${JSON.stringify(actual)}`);
+  }
+}
 
 export function discoverBuiltInNapplets(repositoryRoot: string): BuiltInNapplet[] {
   const nappletsRoot = join(repositoryRoot, "napplets");
   return readdirSync(nappletsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((entry) => {
     const appRoot = join(nappletsRoot, entry.name);
     const packagePath = join(appRoot, "package.json");
-    const entrypoint = join(appRoot, "dist", "index.html");
-    if (!statExists(packagePath) || !statExists(entrypoint)) return [];
-    const packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as { name?: string; napplet?: BuiltInNappletMetadata };
+    const indexHtml = join(appRoot, "dist", "index.html");
+    if (!statExists(packagePath) || !statExists(indexHtml)) return [];
+    const packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as { name?: string; napplet?: unknown };
     if (!packageJson.napplet) return [];
-    const dist = dirname(entrypoint);
-    const files = walk(dist).filter(isRuntimeArtifact).map((path) => {
-      const bytes = readFileSync(join(dist, path));
-      const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-      return { path, sha256: createHash("sha256").update(bytes).digest("hex"), mediaType: mediaTypes[extension] ?? "application/octet-stream" };
-    });
-    return [{ ...packageJson.napplet, name: packageJson.napplet.dTag, dist, files }];
+    const metadata = parsePackageMetadata(packageJson.napplet, entry.name);
+    const dist = dirname(indexHtml);
+    const runtimeFiles = walk(dist).filter((path) => path !== SIDECAR_FILE);
+    if (runtimeFiles.length !== 1 || runtimeFiles[0] !== "index.html") {
+      throw new Error(`Built-in Napplet ${metadata.dTag} dist must contain one self-contained index.html; found ${runtimeFiles.join(", ") || "(none)"}`);
+    }
+    const sidecarPath = join(dist, SIDECAR_FILE);
+    if (!statExists(sidecarPath)) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} is missing generated ${SIDECAR_FILE}; rebuild with the current NIP-5D Vite plugin`);
+    }
+    let sidecar: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(sidecarPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+      sidecar = parsed as Record<string, unknown>;
+    } catch {
+      throw new Error(`Built-in Napplet ${metadata.dTag} has an unreadable generated ${SIDECAR_FILE}`);
+    }
+    const template: ManifestTemplate = {
+      kind: sidecar.kind as number,
+      tags: sidecar.tags as string[][],
+      content: sidecar.content as string,
+      ...(typeof sidecar.created_at === "number" ? { created_at: sidecar.created_at } : {})
+    };
+    const manifest = parseManifestStructure(template);
+    if (manifest.kind !== NAPPLET_KIND_NAMED) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} generated sidecar must be a named kind 35129 manifest`);
+    }
+    const indexHash = sha256(readFileSync(indexHtml));
+    if (manifest.artifactHash !== indexHash) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} generated x hash does not match dist/index.html; rebuild the Napplet`);
+    }
+    if (manifest.dTag !== metadata.dTag) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} generated d tag does not match package metadata`);
+    }
+    if (manifest.description !== metadata.description) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} package description does not match generated sidecar`);
+    }
+    if ((manifest.title ?? undefined) !== (metadata.title ?? undefined)) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} package title does not match generated sidecar`);
+    }
+    assertDomainsMatch("requires", manifest.requiredDomains, metadata.requires, metadata.dTag);
+    assertDomainsMatch("optional", manifest.optionalDomains, metadata.optional ?? [], metadata.dTag);
+    const expectedArchetypes = (metadata.archetypes ?? []).map((item) => ({
+      slug: item.slug, convention: item.convention, params: [...(item.params ?? [])]
+    }));
+    const expectedContracts = expectedArchetypes
+      .map((item) => JSON.stringify({ convention: item.convention, params: item.params }))
+      .sort();
+    const actualContracts = manifest.contracts
+      .map((item) => JSON.stringify({ convention: item.convention, params: [...item.params] }))
+      .sort();
+    if (JSON.stringify(sortedUnique(manifest.archetypes)) !== JSON.stringify(sortedUnique(expectedArchetypes.map((item) => item.slug)))
+      || JSON.stringify(expectedContracts) !== JSON.stringify(actualContracts)
+      || manifest.intents.length !== expectedArchetypes.length) {
+      throw new Error(`Built-in Napplet ${metadata.dTag} package archetypes do not match generated z/i sidecar tags`);
+    }
+    return [{
+      name: metadata.dTag,
+      dTag: metadata.dTag,
+      ...(metadata.title !== undefined ? { title: metadata.title } : {}),
+      description: metadata.description,
+      requires: [...manifest.requiredDomains],
+      optional: [...manifest.optionalDomains],
+      archetypes: expectedArchetypes,
+      dist,
+      artifactHash: indexHash,
+      template
+    }];
   });
 }
 
-const statExists = (path: string): boolean => {
-  return existsSync(path) && statSync(path).isFile();
-};
-
 export function builtInNappletBuildId(repositoryRoot: string): string {
-  const artifacts = discoverBuiltInNapplets(repositoryRoot).map(({ dTag, files }) => ({
-    dTag,
-    files: [...files].sort((left, right) => left.path.localeCompare(right.path))
+  const artifacts = discoverBuiltInNapplets(repositoryRoot).map(({ dTag, artifactHash, template }) => ({
+    dTag, artifactHash, template
   })).sort((left, right) => left.dTag.localeCompare(right.dTag));
   return createHash("sha256").update(JSON.stringify(artifacts)).digest("hex").slice(0, 20);
 }
 
 export const nappletRegistryJson = (napplets: readonly BuiltInNapplet[], base: string, development: boolean): string => JSON.stringify({
-  version: 1,
-  napplets: napplets.map(({ dist: _dist, ...napplet }) => ({
-    ...napplet,
-    url: `${base}${development ? "napplets.dev" : "napplets"}/${encodeURIComponent(napplet.dTag)}/index.html`
+  version: 2,
+  napplets: [...napplets].sort((left, right) => left.dTag.localeCompare(right.dTag)).map((napplet) => ({
+    name: napplet.name,
+    dTag: napplet.dTag,
+    ...(napplet.title !== undefined ? { title: napplet.title } : {}),
+    description: napplet.description,
+    artifactHash: napplet.artifactHash,
+    requires: napplet.requires,
+    optional: napplet.optional,
+    archetypes: napplet.archetypes,
+    url: `${base}${development ? "napplets.dev" : "napplets"}/${encodeURIComponent(napplet.dTag)}/index.html`,
+    template: napplet.template
   }))
 }, null, 2);
-
-const safeArtifact = (napplet: BuiltInNapplet, requestedPath: string): string | undefined => {
-  const normalized = requestedPath.split("/").filter(Boolean).join("/");
-  if (!napplet.files.some((file) => file.path === normalized)) return undefined;
-  const resolved = resolve(napplet.dist, normalized);
-  return resolved.startsWith(`${resolve(napplet.dist)}${sep}`) ? resolved : undefined;
-};
-
-const newestMtime = (root: string): number => {
-  if (!existsSync(root)) return 0;
-  return walk(root).reduce((newest, path) => Math.max(newest, statSync(join(root, path)).mtimeMs), 0);
-};
 
 export function staleNapplets(repositoryRoot: string): string[] {
   return discoverBuiltInNapplets(repositoryRoot).filter((napplet) => {
@@ -88,6 +215,11 @@ export function staleNapplets(repositoryRoot: string): string[] {
     return source > 0 && artifact > 0 && source > artifact;
   }).map((napplet) => napplet.name);
 }
+
+const newestMtime = (root: string): number => {
+  if (!existsSync(root)) return 0;
+  return walk(root).reduce((newest, path) => Math.max(newest, statSync(join(root, path)).mtimeMs), 0);
+};
 
 /* Chokidar 4 has no glob support, so each dist directory is registered by path.
    Registration repeats whenever the registry is read, which picks up Napplets built after startup.
@@ -108,7 +240,7 @@ const watchNappletArtifacts = (server: ViteDevServer, repositoryRoot: string): v
     artifactWatchers.set(server, inventory);
   }
   for (const napplet of discoverBuiltInNapplets(repositoryRoot)) {
-    for (const file of napplet.files) inventory.add(realPath(join(napplet.dist, file.path)));
+    inventory.add(realPath(join(napplet.dist, "index.html")));
     server.watcher.add(napplet.dist);
   }
 };
@@ -186,12 +318,15 @@ export function builtInNapplets(repositoryRoot: string): Plugin {
         response.end(`Napplet dist is older than src: ${napplet.dTag}. Rebuild stale Napplet artifacts before loading it.`);
         return;
       }
-      const artifact = napplet && safeArtifact(napplet, segments.map(decodeURIComponent).join("/"));
-      if (!artifact) { response.statusCode = 404; response.end("Napplet dist file is not built yet"); return; }
-      const declaration = napplet.files.find((file) => artifact.endsWith(file.path.split("/").join(sep)));
-      response.setHeader("Content-Type", `${declaration?.mediaType ?? "application/octet-stream"}; charset=utf-8`);
+      const path = segments.map(decodeURIComponent).join("/");
+      if (!napplet || !isRuntimeArtifact(path)) {
+        response.statusCode = 404;
+        response.end("Napplet dist file is not built yet");
+        return;
+      }
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
       response.setHeader("Cache-Control", "no-store");
-      response.end(readFileSync(artifact));
+      response.end(readFileSync(join(napplet.dist, "index.html")));
     });
   };
   return {
@@ -209,8 +344,8 @@ export function builtInNapplets(repositoryRoot: string): Plugin {
       if (stale.length > 0) {
         this.error(`Refusing to package stale Napplet artifacts: ${stale.join(", ")}. Run pnpm --filter '@platform/*-napplet' build first.`);
       }
-      for (const napplet of napplets) for (const file of napplet.files) {
-        this.emitFile({ type: "asset", fileName: `napplets/${napplet.dTag}/${file.path}`, source: readFileSync(join(napplet.dist, file.path)) });
+      for (const napplet of napplets) {
+        this.emitFile({ type: "asset", fileName: `napplets/${napplet.dTag}/index.html`, source: readFileSync(join(napplet.dist, "index.html")) });
       }
       this.emitFile({ type: "asset", fileName: "napplets.json", source: nappletRegistryJson(napplets, base, false) });
     }

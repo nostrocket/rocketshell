@@ -4,10 +4,20 @@ import type { GroupReqMessage } from "applesauce-relay";
 import { Observable, Subject } from "rxjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { freshAdapters } from "./fresh.js";
+import { fromKehtoAclIdentity, fromKehtoSessionIdentity, toKehtoOriginIdentity } from "../src/kehto-identity.js";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 
 describe("shell adapter lifecycle", () => {
   afterEach(() => vi.useRealTimers());
+  it("maps verified catalog identity explicitly at the Kehto boundary", () => {
+    const catalogId = "cat_" + "a".repeat(64);
+    const artifactHash = "b".repeat(64);
+    const origin = toKehtoOriginIdentity({ catalogId, artifactHash });
+    expect(origin).toEqual({ dTag: catalogId, aggregateHash: artifactHash });
+    expect(Object.isFrozen(origin)).toBe(true);
+    expect(fromKehtoSessionIdentity(origin)).toEqual({ catalogId, artifactHash });
+    expect(fromKehtoAclIdentity({ dTag: catalogId, hash: artifactHash })).toEqual({ catalogId, artifactHash });
+  });
   it("exposes active signer encryption without exposing the account", async () => {
     const { engine, adapters } = await freshAdapters();
     const account = {

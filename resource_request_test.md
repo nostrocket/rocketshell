@@ -23,15 +23,18 @@ This covers integration among manifest grants, SDK encoding, runtime routing, sh
 
 Create small napplet used only by tests. Do not mock `window.napplet`; real bridge traffic is point of suite.
 
-Manifest needs `resource` and single-file artifact:
+Manifest needs required `resource` (`R` tag) and a single-file artifact:
 
 ```ts
 nip5aManifest({
   nappletType: 'resource-test',
+  description: 'Resource policy test napplet.',
   requires: ['resource'],
   artifactMode: 'single-file',
 });
 ```
+
+The plugin option `requires` emits NIP-5D `R` tags; `optional` emits `O`. Declarations are routing hints, not grants, so the shell must still expose only domains it actually wires.
 
 Give napplet URL input and request button. Browser automation can drive it like user while SDK performs real call:
 

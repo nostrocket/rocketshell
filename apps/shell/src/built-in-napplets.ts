@@ -1,18 +1,44 @@
-import { PackageInstaller, aggregateHash, sha256, type ArtifactInput, type PackageStore, type SignedManifest } from "@platform/napplet-gateway";
-import type { PlatformDomain } from "@project/platform-nap-contract";
+import {
+  PackageInstaller,
+  type InstallationRecord,
+  type PackageStore
+} from "@platform/napplet-gateway";
+import {
+  computeCatalogId,
+  sha256Hex,
+  verifyLocalManifestTemplate,
+  type ManifestTemplate,
+  type NappletManifest
+} from "@platform/napplet-manifest";
 
-interface RegistryArtifact { readonly path: string; readonly sha256: string; readonly mediaType: string }
-interface RegistryNapplet {
+export interface BuiltInRegistryArchetype {
+  readonly slug: string;
+  readonly convention: string;
+  readonly params: readonly string[];
+}
+
+export interface RegistryNapplet {
   readonly name: string;
   readonly dTag: string;
   readonly title?: string;
+  readonly description: string;
+  readonly artifactHash: string;
   readonly url: string;
-  readonly requires: readonly PlatformDomain[];
-  readonly archetypes?: readonly { readonly slug: string; readonly convention: string }[];
-  readonly files: readonly RegistryArtifact[];
+  readonly requires: readonly string[];
+  readonly optional: readonly string[];
+  readonly archetypes: readonly BuiltInRegistryArchetype[];
+  readonly template: ManifestTemplate;
 }
-interface NappletRegistry { readonly version: 1; readonly napplets: readonly RegistryNapplet[] }
+
+interface NappletRegistry { readonly version: 2; readonly napplets: readonly RegistryNapplet[] }
 export type BuiltInRegistryName = "napplets.json" | "napplets.dev.json";
+
+export interface BuiltInInstallOptions {
+  /** Bare NAP domains the shell policy actually wires into the injected namespace. */
+  readonly wiredDomains: readonly string[];
+  readonly missingRequiredDomainPolicy?: "reject" | "warn";
+  readonly onWarning?: (warning: string) => void;
+}
 
 const readRegistry = async (base: string, name: BuiltInRegistryName): Promise<NappletRegistry> => {
   const registryUrl = `${base}${name}`;
@@ -23,74 +49,110 @@ const readRegistry = async (base: string, name: BuiltInRegistryName): Promise<Na
       if (name === "napplets.dev.json") {
         throw new Error(`Built-in Napplet development registry unavailable: HTTP ${response.status}`);
       }
-      return { version: 1, napplets: [] };
+      return { version: 2, napplets: [] };
     }
     const value = await response.json() as NappletRegistry;
-    if (value.version === 1 && Array.isArray(value.napplets)) return value;
+    if (value.version === 2 && Array.isArray(value.napplets)) return value;
     console.warn("Built-in Napplet registry has invalid shape", { registryUrl });
   } catch (error) {
     console.warn("Built-in Napplet registry is unavailable", { registryUrl, error });
     if (name === "napplets.dev.json") throw error;
   }
-  return { version: 1, napplets: [] };
+  return { version: 2, napplets: [] };
 };
 
-const artifactUrl = (napplet: RegistryNapplet, path: string): string => path === "index.html"
-  ? napplet.url
-  : `${napplet.url.slice(0, napplet.url.lastIndexOf("/") + 1)}${path.split("/").map(encodeURIComponent).join("/")}`;
+const sameJson = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
 
-const sameList = <T>(left: readonly T[] | undefined, right: readonly T[] | undefined): boolean =>
-  JSON.stringify(left ?? []) === JSON.stringify(right ?? []);
+function validateEntry(entry: RegistryNapplet): void {
+  if (!entry || typeof entry !== "object" || typeof entry.dTag !== "string" || entry.dTag.length === 0
+    || typeof entry.url !== "string" || entry.url.length === 0
+    || typeof entry.artifactHash !== "string"
+    || !entry.template || typeof entry.template !== "object") {
+    throw new Error("Built-in Napplet registry entry is invalid");
+  }
+}
 
-const matchesRegistry = (record: Awaited<ReturnType<PackageStore["getActive"]>>, napplet: RegistryNapplet, aggregate: string): boolean =>
-  record?.aggregateHash === aggregate
-  && record.manifest.title === napplet.title
-  && record.manifest.entrypoint === "index.html"
-  && sameList(record.manifest.requires, napplet.requires)
-  && sameList(record.manifest.archetypes, napplet.archetypes)
-  && sameList(record.manifest.artifacts, napplet.files);
+function matchesRegistryMetadata(manifest: NappletManifest, entry: RegistryNapplet): boolean {
+  if (manifest.kind !== 35129 || manifest.dTag !== entry.dTag) return false;
+  if (manifest.artifactHash !== entry.artifactHash) return false;
+  if (manifest.description !== entry.description) return false;
+  if ((manifest.title ?? undefined) !== (entry.title ?? undefined)) return false;
+  if (!sameJson(manifest.requiredDomains, entry.requires)) return false;
+  if (!sameJson(manifest.optionalDomains, entry.optional)) return false;
+  const expectedContracts = entry.archetypes
+    .map((item) => JSON.stringify({ convention: item.convention, params: [...item.params] }))
+    .sort();
+  const actualContracts = manifest.contracts
+    .map((item) => JSON.stringify({ convention: item.convention, params: [...item.params] }))
+    .sort();
+  const expectedSlugs = [...new Set(entry.archetypes.map((item) => item.slug))].sort();
+  const actualSlugs = [...new Set(manifest.archetypes)].sort();
+  return sameJson(expectedSlugs, actualSlugs) && sameJson(expectedContracts, actualContracts)
+    && manifest.intents.length === entry.archetypes.length;
+}
 
-export async function installBuiltInNapplets(store: PackageStore, applicationBase: string, registryName: BuiltInRegistryName = "napplets.json"): Promise<readonly string[]> {
+const matchesRecord = (record: InstallationRecord | undefined, verified: ReturnType<typeof verifyLocalManifestTemplate>, entry: RegistryNapplet, catalogId: string): boolean =>
+  record !== undefined
+  && record.catalogId === catalogId
+  && record.artifactHash === entry.artifactHash
+  && record.kind === 35129
+  && record.provenance.type === "local"
+  && sameJson(record.provenance.template.tags, entry.template.tags)
+  && record.provenance.template.content === entry.template.content
+  && matchesRegistryMetadata(record.manifest, entry)
+  && record.manifest.rawTags.length === verified.manifest.rawTags.length;
+
+export async function installBuiltInNapplets(
+  store: PackageStore,
+  applicationBase: string,
+  registryName: BuiltInRegistryName = "napplets.json",
+  options: BuiltInInstallOptions = { wiredDomains: [] }
+): Promise<readonly string[]> {
   const registry = await readRegistry(applicationBase, registryName);
   const installed: string[] = [];
   for (const napplet of registry.napplets) {
-    const aggregate = await aggregateHash(napplet.files);
-    const existing = await store.getActive(napplet.dTag);
-    if (matchesRegistry(existing, napplet, aggregate)) { installed.push(napplet.dTag); continue; }
-    const committed = await store.get(napplet.dTag, aggregate);
-    if (matchesRegistry(committed, napplet, aggregate)) {
-      await store.activate(napplet.dTag, aggregate);
-      const active = await store.getActive(napplet.dTag);
-      if (!matchesRegistry(active, napplet, aggregate)) throw new Error(`Built-in Napplet activation failed: ${napplet.dTag}`);
-      installed.push(napplet.dTag);
+    validateEntry(napplet);
+    const verified = verifyLocalManifestTemplate(napplet.template);
+    const manifest = verified.manifest;
+    if (!matchesRegistryMetadata(manifest, napplet)) {
+      throw new Error(`Built-in Napplet registry metadata does not match template: ${napplet.dTag}`);
+    }
+    const catalogId = await computeCatalogId(verified);
+    const existing = await store.getActive(catalogId);
+    if (matchesRecord(existing, verified, napplet, catalogId)) {
+      installed.push(catalogId);
       continue;
     }
-    const inputs = new Map<string, ArtifactInput>();
-    for (const declaration of napplet.files) {
-      const response = await fetch(artifactUrl(napplet, declaration.path), { cache: "no-store" });
-      if (!response.ok) throw new Error(`Built-in Napplet artifact unavailable: ${napplet.dTag}/${declaration.path}`);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (await sha256(bytes) !== declaration.sha256) throw new Error(`Built-in Napplet artifact changed: ${napplet.dTag}/${declaration.path}`);
-      inputs.set(declaration.path, { bytes, mediaType: declaration.mediaType });
+    const committed = await store.get(catalogId, napplet.artifactHash);
+    if (matchesRecord(committed, verified, napplet, catalogId)) {
+      await store.activate(catalogId, napplet.artifactHash);
+      const active = await store.getActive(catalogId);
+      if (!matchesRecord(active, verified, napplet, catalogId)) {
+        throw new Error(`Built-in Napplet activation failed: ${napplet.dTag}`);
+      }
+      installed.push(catalogId);
+      continue;
     }
-    const manifest = {
-      dTag: napplet.dTag, title: napplet.title, aggregateHash: aggregate, entrypoint: "index.html",
-      requires: napplet.requires, artifacts: napplet.files, archetypes: napplet.archetypes
-    };
-    const tags = [
-      ["d", napplet.dTag], ["x", aggregate, "aggregate"],
-      ...napplet.requires.map((domain) => ["requires", domain]),
-      ...(napplet.archetypes ?? []).map((item) => ["archetype", item.slug, item.convention]),
-      ...napplet.files.map((artifact) => ["path", `/${artifact.path}`, artifact.sha256])
-    ];
-    const event = { id: "0".repeat(64), pubkey: "0".repeat(64), created_at: 0, kind: 35129, tags, content: JSON.stringify(manifest), sig: "0".repeat(128) } as SignedManifest;
-    await new PackageInstaller(store, () => true).install(event, inputs, {
-      randomId: () => `built-in-${napplet.dTag}-${aggregate}`,
-      replaceExisting: committed !== undefined
+    const response = await fetch(napplet.url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`Built-in Napplet artifact unavailable: ${napplet.dTag}/index.html`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (await sha256Hex(bytes) !== napplet.artifactHash) {
+      throw new Error(`Built-in Napplet artifact changed: ${napplet.dTag}/index.html`);
+    }
+    const installer = new PackageInstaller(store, {
+      wiredDomains: options.wiredDomains,
+      missingRequiredDomainPolicy: options.missingRequiredDomainPolicy ?? "reject",
+      ...(options.onWarning !== undefined ? { onWarning: options.onWarning } : {})
     });
-    const active = await store.getActive(napplet.dTag);
-    if (!matchesRegistry(active, napplet, aggregate)) throw new Error(`Built-in Napplet activation failed: ${napplet.dTag}`);
-    installed.push(napplet.dTag);
+    await installer.installLocal(napplet.template, bytes, {
+      randomId: () => `built-in-${napplet.dTag}-${napplet.artifactHash}`,
+      replaceExisting: committed !== undefined || existing !== undefined
+    });
+    const active = await store.getActive(catalogId);
+    if (!matchesRecord(active, verified, napplet, catalogId)) {
+      throw new Error(`Built-in Napplet activation failed: ${napplet.dTag}`);
+    }
+    installed.push(catalogId);
   }
   return installed;
 }

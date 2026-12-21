@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2022", "DOM", "WebWorker"], "types": ["vite/client"] },
-  "include": ["src", "vite.config.ts", "vite.napplets.ts"]
+  "include": ["src", "test-support", "vite.config.ts", "vite.napplets.ts"]
 }

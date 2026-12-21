@@ -4,7 +4,7 @@ import { settleServiceWorkerStartup, type StartupRegistration, type StartupWorke
 class WorkerState extends EventTarget {
   readonly postMessage = vi.fn((message: any, transfer?: Transferable[]) => {
     if (message.type !== "PING" || !transfer?.[0]) return;
-    (transfer[0] as MessagePort).postMessage({ protocolVersion: 1, requestId: message.requestId, buildId: this.buildId, ok: true });
+    (transfer[0] as MessagePort).postMessage({ protocolVersion: 2, requestId: message.requestId, buildId: this.buildId, ok: true });
   });
   constructor(public state: string, readonly buildId = "build-current") { super(); }
   move(state: string): void { this.state = state; this.dispatchEvent(new Event("statechange")); }
@@ -87,7 +87,7 @@ describe("service-worker startup settlement", () => {
     container.dispatchEvent(new Event("controllerchange"));
     await expect(settled).resolves.toBe("ready");
     expect(controller.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ protocolVersion: 1, type: "PING" }),
+      expect.objectContaining({ protocolVersion: 2, type: "PING" }),
       [expect.any(MessagePort)]
     );
   });
@@ -149,7 +149,7 @@ describe("service-worker startup settlement", () => {
     await expect(settleServiceWorkerStartup(registration(), new WorkerContainer(controller), "build-current"))
       .rejects.toThrow("expected build-current, received build-stale");
     expect(controller.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ protocolVersion: 1, type: "PING" }),
+      expect.objectContaining({ protocolVersion: 2, type: "PING" }),
       [expect.any(MessagePort)]
     );
   });

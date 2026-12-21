@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 
 declare global {
@@ -8,12 +8,27 @@ declare global {
       destroyWindow(windowId: string): void;
       authenticatedWindowIds(): readonly string[];
       telemetrySnapshot(): readonly { name: string; value: number }[];
-      dockLaunchers(): Promise<readonly { coordinate: string; dTag: string }[]>;
+      dockLaunchers(): Promise<readonly { catalogId: string; coordinate?: string; dTag?: string; title: string }[]>;
       connectExtension(): Promise<string>;
       signOut(): void;
     };
   }
 }
+
+const launcherCatalogIds = async (page: Page): Promise<Record<string, string>> => page.evaluate(async () =>
+  Object.fromEntries((await window.__platformTest?.dockLaunchers() ?? []).flatMap((launcher) =>
+    launcher.dTag ? [[launcher.dTag, launcher.catalogId]] : [])));
+
+const sessionWindowCatalogIds = (page: Page): Promise<(string | undefined)[] | undefined> => page.evaluate(() => {
+  const session = JSON.parse(localStorage.getItem("shell.window-session.v3") ?? "null");
+  return session?.windows?.map((window: { catalogId?: string }) => window.catalogId);
+});
+
+const virtualUrlIdentity = (virtualUrl: string | null): { catalogId: string; artifactHash: string } => {
+  const match = virtualUrl?.match(/__napplet__\/(cat_[a-f0-9]{64})\/([a-f0-9]{64})\/index\.html$/);
+  if (!match?.[1] || !match[2]) throw new Error(`Unexpected virtual Napplet URL: ${virtualUrl ?? "(missing)"}`);
+  return { catalogId: match[1], artifactHash: match[2] };
+};
 
 test("starts under repository subpath and gains service-worker control", async ({ page }) => {
   await page.goto("./");
@@ -29,7 +44,7 @@ test("starts under repository subpath and gains service-worker control", async (
     const expected = new URL(controller.scriptURL).searchParams.get("build");
     const channel = new MessageChannel();
     const reply = new Promise<any>((resolve) => { channel.port1.onmessage = (event) => resolve(event.data); });
-    controller.postMessage({ protocolVersion: 1, requestId: "browser-build-check", type: "PING" }, [channel.port2]);
+    controller.postMessage({ protocolVersion: 2, requestId: "browser-build-check", type: "PING" }, [channel.port2]);
     return (await reply).buildId === expected;
   })).toBe(true);
 });
@@ -40,11 +55,9 @@ test("replaces persisted stale built-in bytes without clearing browser data", as
   await page.getByRole("button", { name: "Open View Problem" }).click();
   const iframe = page.locator('iframe[title="view-problem"]');
   await expect(iframe).toBeVisible();
-  const currentVirtualUrl = await iframe.getAttribute("data-virtual-url");
-  const currentAggregate = currentVirtualUrl?.match(/\/([a-f0-9]{64})\/index\.html$/)?.[1];
-  expect(currentAggregate).toBeTruthy();
+  const current = virtualUrlIdentity(await iframe.getAttribute("data-virtual-url"));
 
-  const staleAggregate = await page.evaluate(async ({ currentAggregate }) => {
+  const staleHash = await page.evaluate(async ({ catalogId, artifactHash }) => {
     const hex = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     const hash = async (bytes: Uint8Array): Promise<string> => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -54,37 +67,27 @@ test("replaces persisted stale built-in bytes without clearing browser data", as
     });
     const currentPackage = await new Promise<Record<string, any>>((resolve, reject) => {
       const transaction = database.transaction("packages", "readonly");
-      const get = transaction.objectStore("packages").get(`view-problem\0${currentAggregate}`);
+      const get = transaction.objectStore("packages").get(`${catalogId}\0${artifactHash}`);
       get.onerror = () => reject(get.error); get.onsuccess = () => resolve(get.result);
     });
     const stale = structuredClone(currentPackage);
     const staleBytes = new TextEncoder().encode("<!doctype html><div id=\"stale-version\">Version A</div>");
     const staleHash = await hash(staleBytes);
-    const declarations = stale.manifest.artifacts.map((artifact: { path: string; sha256: string; mediaType: string }) => artifact.path === "index.html"
-      ? { ...artifact, sha256: staleHash }
-      : artifact);
-    const aggregateInput = declarations
-      .sort((left: { path: string }, right: { path: string }) => left.path.localeCompare(right.path))
-      .map((artifact: { path: string; sha256: string }) => `${artifact.sha256} /${artifact.path.replace(/^\/+/, "")}\n`)
-      .join("");
-    const staleAggregate = await hash(new TextEncoder().encode(aggregateInput));
-    stale.packageKey = `view-problem\0${staleAggregate}`;
-    stale.aggregateHash = staleAggregate;
-    stale.manifest.aggregateHash = staleAggregate;
-    stale.manifest.artifacts = declarations;
-    stale.artifacts = stale.artifacts.map((artifact: { path: string; bytes: Uint8Array; mediaType: string }) => artifact.path === "index.html"
-      ? { ...artifact, sha256: staleHash, bytes: staleBytes }
-      : artifact);
-    stale.manifestEvent.content = JSON.stringify(stale.manifest);
-    stale.manifestEvent.tags = stale.manifestEvent.tags.map((tag: string[]) => tag[0] === "x" && tag[2] === "aggregate"
-      ? ["x", staleAggregate, "aggregate"]
-      : tag[0] === "path" && tag[1] === "/index.html"
-        ? ["path", "/index.html", staleHash]
-        : tag);
+    stale.packageKey = `${catalogId}\0${staleHash}`;
+    stale.artifactHash = staleHash;
+    stale.artifact = { ...stale.artifact, artifactHash: staleHash, bytes: staleBytes };
+    stale.manifest = { ...stale.manifest, artifactHash: staleHash };
+    stale.provenance = {
+      ...stale.provenance,
+      template: {
+        ...stale.provenance.template,
+        tags: stale.provenance.template.tags.map((tag: string[]) => tag[0] === "x" ? ["x", staleHash] : tag)
+      }
+    };
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction(["packages", "active"], "readwrite");
       transaction.objectStore("packages").put(stale);
-      transaction.objectStore("active").put({ dTag: "view-problem", aggregateHash: staleAggregate });
+      transaction.objectStore("active").put({ catalogId, artifactHash: staleHash });
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
@@ -93,17 +96,24 @@ test("replaces persisted stale built-in bytes without clearing browser data", as
     const currentRegistry = await (await fetch("/rocketshell/napplets.json", { cache: "no-store" })).json();
     const staleRegistry = {
       ...currentRegistry,
-      napplets: currentRegistry.napplets.map((napplet: { dTag: string; files: unknown[] }) => napplet.dTag === "view-problem"
-        ? { ...napplet, files: declarations }
+      napplets: currentRegistry.napplets.map((napplet: { dTag: string; template: { tags: string[][] } }) => napplet.dTag === "view-problem"
+        ? {
+          ...napplet,
+          artifactHash: staleHash,
+          template: {
+            ...napplet.template,
+            tags: napplet.template.tags.map((tag) => tag[0] === "x" ? ["x", staleHash] : tag)
+          }
+        }
         : napplet)
     };
     const cache = await caches.open("platform-shell-legacy-test");
     await cache.put("/rocketshell/napplets.json", new Response(JSON.stringify(staleRegistry), {
       headers: { "Content-Type": "application/json" }
     }));
-    return staleAggregate;
-  }, { currentAggregate: currentAggregate! });
-  expect(staleAggregate).not.toBe(currentAggregate);
+    return staleHash;
+  }, current);
+  expect(staleHash).not.toBe(current.artifactHash);
 
   await page.evaluate(async () => {
     const controllerChanged = new Promise<void>((resolve) => navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true }));
@@ -118,25 +128,25 @@ test("replaces persisted stale built-in bytes without clearing browser data", as
   expect(await page.evaluate(async () => Boolean(await caches.match("/legacy-registry-read")))).toBe(false);
   const restored = page.locator('iframe[title="view-problem"]');
   await expect(restored).toBeVisible();
-  await expect(restored).toHaveAttribute("data-virtual-url", new RegExp(`/${currentAggregate}/index\\.html$`));
+  await expect(restored).toHaveAttribute("data-virtual-url", new RegExp(`/__napplet__/${current.catalogId}/${current.artifactHash}/index\\.html$`));
   await expect(page.frameLocator('iframe[title="view-problem"]').locator("#stale-version")).toHaveCount(0);
   await expect(page.frameLocator('iframe[title="view-problem"]').locator("#app")).toBeVisible();
-  const activeAggregate = await page.evaluate(async () => new Promise<string | undefined>((resolve, reject) => {
+  const activeArtifactHash = await page.evaluate(async (catalogId) => new Promise<string | undefined>((resolve, reject) => {
     const request = indexedDB.open("napplet-packages");
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const database = request.result;
       const transaction = database.transaction("active", "readonly");
-      const get = transaction.objectStore("active").get("view-problem");
+      const get = transaction.objectStore("active").get(catalogId);
       get.onerror = () => reject(get.error);
-      get.onsuccess = () => { database.close(); resolve(get.result?.aggregateHash); };
+      get.onsuccess = () => { database.close(); resolve(get.result?.artifactHash); };
     };
-  }));
-  expect(activeAggregate).toBe(currentAggregate);
+  }), current.catalogId);
+  expect(activeArtifactHash).toBe(current.artifactHash);
 
   await page.reload();
   await expect(page.locator('iframe[title="view-problem"]')).toBeVisible();
-  await expect(page.locator('iframe[title="view-problem"]')).toHaveAttribute("data-virtual-url", new RegExp(`/${currentAggregate}/index\\.html$`));
+  await expect(page.locator('iframe[title="view-problem"]')).toHaveAttribute("data-virtual-url", new RegExp(`/__napplet__/${current.catalogId}/${current.artifactHash}/index\\.html$`));
 });
 
 test("build contains no root-relative project asset URLs", async ({ page }) => {
@@ -161,7 +171,7 @@ test("isolates package, public event, and private account persistence", async ({
       get.onerror = () => reject(get.error); get.onsuccess = () => resolve(get.result);
     };
   }));
-  expect(metadata).toMatchObject({ profile: "platform-nap-v1", schemaVersions: { metadata: 1, packages: 1, privateAccounts: 1 } });
+  expect(metadata).toMatchObject({ profile: "platform-nap-v1", schemaVersions: { metadata: 1, packages: 2, privateAccounts: 1 } });
 });
 
 test("runs verified fixture as opaque network-isolated Napplet", async ({ page }) => {
@@ -172,7 +182,7 @@ test("runs verified fixture as opaque network-isolated Napplet", async ({ page }
   const dataset = await frame.locator("html").evaluate((element) => ({ ...element.dataset }));
   expect(dataset.resourceError).toBe("");
   expect(dataset).toMatchObject({ origin: "null", nostr: "undefined", storageBlocked: "true", persistenceSealed: "true", hostDomBlocked: "true", fetchBlocked: "true", websocketBlocked: "true", relayQueried: "true", resourceFetched: "true", resourceObjectUrl: "true", resourceRevoked: "true", pubkey: "", intentReceived: "true", intentStructured: "true", platformProfile: "true", optionalAbsent: "true" });
-  expect(await page.locator("iframe").getAttribute("data-virtual-url")).toMatch(/^\/shell\/__napplet__\/platform-fixture\/[a-f0-9]{64}\/index\.html$/);
+  expect(await page.locator("iframe").getAttribute("data-virtual-url")).toMatch(/^\/rocketshell\/__napplet__\/cat_[a-f0-9]{64}\/[a-f0-9]{64}\/index\.html$/);
   expect(await page.evaluate(() => window.__platformTest?.telemetrySnapshot().some((record) => record.name === "window.active" && record.value === 1))).toBe(true);
 });
 
@@ -311,6 +321,7 @@ test("settles intent result before caller navigation unmounts it", async ({ page
   await page.goto("./");
   const frame = page.frameLocator('iframe[title="platform-fixture"]');
   await expect(frame.locator("#fixture-status")).toHaveText("ready");
+  const fixtureCatalogId = virtualUrlIdentity(await page.locator('iframe[title="platform-fixture"]').getAttribute("data-virtual-url")).catalogId;
   const result = page.evaluate(() => new Promise<unknown>((resolve) => {
     const listener = (event: MessageEvent): void => {
       if (event.data?.type !== "platform-test.intent-before-navigation") return;
@@ -328,13 +339,14 @@ test("settles intent result before caller navigation unmounts it", async ({ page
     });
   });
   await expect(result).resolves.toMatchObject({
-    ok: true, handled: true, archetype: "fixture", action: "open", handler: "platform-fixture"
+    ok: true, handled: true, archetype: "fixture", action: "open", handler: fixtureCatalogId
   });
   await expect.poll(() => page.frames().some((candidate) => candidate !== page.mainFrame() && candidate.url() === "about:blank")).toBe(true);
 });
 
 test("restores intent-created problem window with its tree caller", async ({ page }) => {
   await page.goto("./");
+  const ids = await launcherCatalogIds(page);
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await page.getByRole("button", { name: "Open Navigate Problem Tree" }).click();
   const tree = page.frameLocator('iframe[title="navigate-problem-tree"]');
@@ -345,14 +357,11 @@ test("restores intent-created problem window with its tree caller", async ({ pag
     payload: { target: { type: "event", id: "0".repeat(64) } },
     behavior: { focus: true, reuse: true }
   }));
-  expect(result).toMatchObject({ ok: true, handled: true, handler: "view-problem" });
+  expect(result).toMatchObject({ ok: true, handled: true, handler: ids["view-problem"] });
   await expect(page.locator('iframe[title="view-problem"]')).toHaveCount(1);
   const problem = page.frameLocator('iframe[title="view-problem"]');
   await expect(problem.locator("#setup-status")).toHaveText("Selected problem revision was not found.");
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["navigate-problem-tree", "view-problem"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"], ids["view-problem"]]);
 
   await page.reload();
 
@@ -362,11 +371,11 @@ test("restores intent-created problem window with its tree caller", async ({ pag
   await expect(page.locator('iframe[title="view-problem"]').locator("..")).toBeVisible();
   await expect(page.frameLocator('iframe[title="view-problem"]').locator("#setup-status"))
     .toHaveText("Selected problem revision was not found.");
-  expect(await page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.find((window: { dTag: string }) => window.dTag === "view-problem")?.launch;
-  })).toMatchObject({
-    type: "intent", sender: "navigate-problem-tree", convention: "napplet:note/open",
+  expect(await page.evaluate((catalogId) => {
+    const session = JSON.parse(localStorage.getItem("shell.window-session.v3") ?? "null");
+    return session?.windows?.find((window: { catalogId?: string }) => window.catalogId === catalogId)?.launch;
+  }, ids["view-problem"])).toMatchObject({
+    type: "intent", sender: ids["navigate-problem-tree"], convention: "napplet:note/open",
     payload: { target: { type: "event", id: "0".repeat(64) } }
   });
 });
@@ -381,22 +390,18 @@ test("keeps problem-tree geometry stable while reusing the visible viewer", asyn
     }, { capture: true });
   });
   await page.goto("./");
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  const ids = await launcherCatalogIds(page);
   await expect(page.getByRole("button", { name: "Open Navigate Problem Tree" })).toBeVisible();
   await page.getByRole("button", { name: "Open Navigate Problem Tree" }).click();
   const tree = page.frameLocator('iframe[title="navigate-problem-tree"]');
   await expect(tree.getByRole("button", { name: /Bitcoin is not fixing/ })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["navigate-problem-tree"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"]]);
   await tree.getByRole("button", { name: /Nostrocket is not currently applicable/ }).click();
   await expect(page.locator('iframe[title="view-problem"]')).toHaveCount(1);
   await expect(page.locator('iframe[title="navigate-problem-tree"]').locator("..")).toBeVisible();
   await expect(page.locator('iframe[title="view-problem"]').locator("..")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["navigate-problem-tree", "view-problem"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"], ids["view-problem"]]);
   const readGridPlacements = () => page.locator('iframe[title="navigate-problem-tree"], iframe[title="view-problem"]').evaluateAll((iframes) =>
     Object.fromEntries(iframes.map((iframe) => {
       const style = getComputedStyle(iframe.parentElement!);
@@ -408,10 +413,7 @@ test("keeps problem-tree geometry stable while reusing the visible viewer", asyn
   await expect(page.locator('iframe[title="navigate-problem-tree"]').locator("..")).toBeVisible();
   await expect(page.locator('iframe[title="view-problem"]').locator("..")).toBeVisible();
   await expect(tree.getByRole("button", { name: /Nostrocket napplets are missing/ })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["navigate-problem-tree", "view-problem"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"], ids["view-problem"]]);
   expect(await readGridPlacements()).toEqual(placementBeforeRefresh);
   await tree.locator(".tree-pane").evaluate((pane) => { pane.scrollTop = 100; });
   await page.waitForTimeout(500);
@@ -481,47 +483,19 @@ test("reuses merit composer beside problem viewer across refresh", async ({ page
   await page.goto("./");
   await expect(page.locator("#status")).toBeHidden();
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
-  await page.evaluate(async () => {
-    const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("napplet-packages");
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    const active = await new Promise<{ aggregateHash: string }>((resolve, reject) => {
-      const request = database.transaction("active", "readonly").objectStore("active").get("request-merits");
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    const packageKey = `request-merits\0${active.aggregateHash}`;
-    const installed = await new Promise<Record<string, any>>((resolve, reject) => {
-      const request = database.transaction("packages", "readonly").objectStore("packages").get(packageKey);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    delete installed.manifest.archetypes;
-    installed.manifestEvent.tags = installed.manifestEvent.tags.filter((tag: string[]) => tag[0] !== "archetype");
-    const content = JSON.parse(installed.manifestEvent.content);
-    delete content.archetypes;
-    installed.manifestEvent.content = JSON.stringify(content);
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction("packages", "readwrite");
-      transaction.objectStore("packages").put(installed);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-    });
-    database.close();
-  });
-  await page.reload();
-  await expect(page.locator("#status")).toBeHidden();
-  await page.evaluate(async () => {
+  const ids = await launcherCatalogIds(page);
+  const viewId = ids["view-problem"];
+  const meritsId = ids["request-merits"];
+  expect(viewId).toMatch(/^cat_[a-f0-9]{64}$/);
+  expect(meritsId).toMatch(/^cat_[a-f0-9]{64}$/);
+  await page.evaluate(async (viewId) => {
     const platform = window.__platformTest as unknown as {
-      openInstalled(dTag: string): Promise<{ windowId: string }>;
-      windows: { setLaunchDescriptor(windowId: string, launch: { type: "direct"; coordinate: string }): void };
+      openInstalled(catalogId: string): Promise<{ windowId: string }>;
+      windows: { setLaunchDescriptor(windowId: string, launch: { type: "installed"; catalogId: string }): void };
     };
-    const viewer = await platform.openInstalled("view-problem");
-    platform.windows.setLaunchDescriptor(viewer.windowId, { type: "direct", coordinate: "view-problem" });
-  });
+    const viewer = await platform.openInstalled(viewId);
+    platform.windows.setLaunchDescriptor(viewer.windowId, { type: "installed", catalogId: viewId });
+  }, viewId);
   const viewer = page.frameLocator('iframe[title="view-problem"]');
   await expect(viewer.locator("#app")).toBeVisible();
 
@@ -529,7 +503,7 @@ test("reuses merit composer beside problem viewer across refresh", async ({ page
     archetype: "composer", action: "merit-request", convention: "napplet:composer/merit-request",
     payload: { problem: "Closed problem" }, behavior: { focus: false, reuse: true }
   }));
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, handled: true, handler: "request-merits" });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, handled: true, handler: meritsId });
   const merits = page.frameLocator('iframe[title="request-merits"]');
   await expect(merits.getByRole("heading", { name: "Request merits" })).toBeVisible();
   await expect(merits.getByLabel("Problem or work addressed")).toHaveValue("Closed problem");
@@ -542,19 +516,21 @@ test("reuses merit composer beside problem viewer across refresh", async ({ page
     return [iframe.getAttribute("title"), { gridColumn: style.gridColumn, gridRow: style.gridRow }];
   })));
   const placementBeforeRefresh = await readPlacements();
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["view-problem", "request-merits"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([viewId, meritsId]);
+  const launch = await page.evaluate((catalogId) => {
+    const session = JSON.parse(localStorage.getItem("shell.window-session.v3") ?? "null");
+    return session?.windows?.find((window: { catalogId?: string }) => window.catalogId === catalogId)?.launch;
+  }, meritsId);
+  expect(launch).toMatchObject({
+    type: "intent", sender: viewId, convention: "napplet:composer/merit-request",
+    payload: { problem: "Closed problem" }
+  });
 
   await page.reload();
 
   await expect(page.locator('iframe[title="view-problem"]').locator("..")).toBeVisible();
   await expect(page.locator('iframe[title="request-merits"]').locator("..")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null");
-    return session?.windows?.map((window: { dTag: string }) => window.dTag);
-  })).toEqual(["view-problem", "request-merits"]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([viewId, meritsId]);
   expect(await readPlacements()).toEqual(placementBeforeRefresh);
 });
 
@@ -581,8 +557,13 @@ test("never exposes an empty white Napplet frame during startup", async ({ page 
   });
 
   await page.evaluate(async () => {
-    const platform = window.__platformTest as unknown as { openInstalled(dTag: string): Promise<unknown> };
-    await platform.openInstalled("view-problem");
+    const platform = window.__platformTest as unknown as {
+      dockLaunchers(): Promise<readonly { catalogId: string; dTag?: string }[]>;
+      openInstalled(catalogId: string): Promise<unknown>;
+    };
+    const launcher = (await platform.dockLaunchers()).find((candidate) => candidate.dTag === "view-problem");
+    if (!launcher) throw new Error("View Problem is not installed");
+    await platform.openInstalled(launcher.catalogId);
   });
 
   await expect.poll(() => page.evaluate(() =>
@@ -611,8 +592,13 @@ test("renders Problem View before identity initialization settles", async ({ pag
   await expect(page.locator("#status")).toHaveText("Platform ready");
 
   const opening = page.evaluate(async () => {
-    const platform = window.__platformTest as unknown as { openInstalled(dTag: string): Promise<unknown> };
-    return platform.openInstalled("view-problem");
+    const platform = window.__platformTest as unknown as {
+      dockLaunchers(): Promise<readonly { catalogId: string; dTag?: string }[]>;
+      openInstalled(catalogId: string): Promise<unknown>;
+    };
+    const launcher = (await platform.dockLaunchers()).find((candidate) => candidate.dTag === "view-problem");
+    if (!launcher) throw new Error("View Problem is not installed");
+    return platform.openInstalled(launcher.catalogId);
   });
   await expect(opening).resolves.toBeDefined();
   await expect.poll(() => page.evaluate(() =>
@@ -773,13 +759,13 @@ test("coordinate loader animates pending work", async ({ page }) => {
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await page.evaluate(() => {
     const platform = window.__platformTest as unknown as {
-      installAndOpen(coordinate: string): Promise<{ dTag: string; title: string; windowId: string }>;
+      installAndOpen(coordinate: string): Promise<{ catalogId: string; title: string; windowId: string }>;
     };
     let opened = 0;
     platform.installAndOpen = async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       opened += 1;
-      return { dTag: "animated-fixture", title: "Animated Fixture", windowId: `animated-window-${opened}` };
+      return { catalogId: `cat_${"a".repeat(64)}`, title: "Animated Fixture", windowId: `animated-window-${opened}` };
     };
   });
   await page.getByRole("button", { name: "Open Napplet Spotlight" }).click();
@@ -799,41 +785,41 @@ test("coordinate loader animates pending work", async ({ page }) => {
 test("refresh restores open installed napplets", async ({ page }) => {
   await page.goto("./");
   await expect(page.locator("#status")).toHaveText("Platform ready");
-  const coordinate = await page.evaluate(async () => (await window.__platformTest?.dockLaunchers())?.find((launcher) => launcher.dTag === "log-new-problem")?.coordinate);
-  await page.evaluate((value) => localStorage.setItem("shell.pinned-napplets", JSON.stringify([value])), coordinate);
-  await page.reload();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  const ids = await launcherCatalogIds(page);
   await page.getByRole("button", { name: "Open Log New Problem" }).click();
   await expect(page.locator(".napplet-window")).toHaveCount(2);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.window-session.v2"))).not.toBeNull();
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
 
   await page.reload();
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect(page.locator(".napplet-window")).toHaveCount(2);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
 });
 
-test("refresh migrates legacy dock state without relay discovery", async ({ page }) => {
+test("refresh restores catalog-keyed sessions and discards legacy dock state without relay discovery", async ({ page }) => {
   await page.goto("./");
   await expect(page.locator("#status")).toHaveText("Platform ready");
-  const coordinate = await page.evaluate(async () => (await window.__platformTest?.dockLaunchers())?.find((launcher) => launcher.dTag === "log-new-problem")?.coordinate);
-  await page.evaluate((value) => localStorage.setItem("shell.pinned-napplets", JSON.stringify([value])), coordinate);
-  await page.reload();
-  await page.getByRole("button", { name: "Open Log New Problem" }).evaluate((button) => {
-    button.click();
-    return new Promise<string>((resolve) => {
-      const poll = (): void => {
-        const saved = JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null") as { windows?: { launch?: { coordinate?: string } }[] } | null;
-        const coordinate = saved?.windows?.[0]?.launch?.coordinate;
-        if (coordinate) resolve(coordinate);
-        else setTimeout(poll, 10);
-      };
-      poll();
-    });
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  const ids = await launcherCatalogIds(page);
+  await page.getByRole("button", { name: "Open Log New Problem" }).click();
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await page.evaluate(() => {
+    localStorage.setItem("shell.window-session.v2", JSON.stringify({
+      version: 2,
+      windows: [{ windowId: "legacy-tree", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "navigate-problem-tree" }, hidden: false }]
+    }));
+    localStorage.setItem("shell.open-napplets", JSON.stringify([{ coordinate: "navigate-problem-tree", dTag: "navigate-problem-tree" }]));
   });
-  await page.evaluate((savedCoordinate) => localStorage.setItem("shell.open-napplets", JSON.stringify([savedCoordinate])), coordinate);
 
   await page.reload();
+  await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect(page.locator(".napplet-window")).toHaveCount(2);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null")?.windows?.[0]?.dTag)).toBe("log-new-problem");
+  await expect(page.locator('iframe[title="log-new-problem"]')).toHaveCount(1);
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.open-napplets"))).toBeNull();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.window-session.v2"))).toBeNull();
 });
 
 test("profile leads menu bar and built-in viewers open", async ({ page }) => {
@@ -1110,6 +1096,9 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
 test("animates Napplet window open and close and respects reduced motion", async ({ page }) => {
   await page.goto("./");
   await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  const treeId = await page.evaluate(async () => (await window.__platformTest?.dockLaunchers())?.find((launcher) => launcher.dTag === "navigate-problem-tree")?.catalogId);
+  expect(treeId).toMatch(/^cat_[a-f0-9]{64}$/);
   await page.evaluate(() => {
     const seen = { opening: false, closing: false };
     (window as unknown as { __windowMotionSeen: typeof seen }).__windowMotionSeen = seen;
@@ -1137,7 +1126,9 @@ test("animates Napplet window open and close and respects reduced motion", async
   await windowLocator.locator(".napplet-window-close").click();
   await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { closing: boolean } }).__windowMotionSeen.closing)).toBe(true);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("shell.window-session.v2") ?? "null")?.windows?.some((item: { dTag?: string }) => item.dTag === "navigate-problem-tree") ?? false)).toBe(false);
+  await expect.poll(() => page.evaluate((catalogId) =>
+    JSON.parse(localStorage.getItem("shell.window-session.v3") ?? "null")?.windows?.some((item: { catalogId?: string }) => item.catalogId === catalogId) ?? false,
+  treeId)).toBe(false);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(() => {

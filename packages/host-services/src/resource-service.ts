@@ -71,7 +71,11 @@ export function registerResourceService(runtime: Runtime, policy: ResourcePolicy
     getConnectGrants: () => [],
     resolveIdentity: (windowId) => {
       const entry = runtime.sessionRegistry.getEntryByWindowId(windowId);
-      return entry ? { dTag: entry.dTag, aggregateHash: entry.aggregateHash } : null;
+      if (!entry) return null;
+      // Explicit external boundary mapping: @kehto/services 0.20 names the
+      // catalog identifier "dTag" and verified artifact hash "aggregateHash".
+      // The shell origin-registry boundary stored catalogId/artifactHash there.
+      return { dTag: entry.dTag, aggregateHash: entry.aggregateHash };
     },
     resourceInfo: info
   }));

@@ -1,4 +1,11 @@
-import { PackageInstaller, aggregateHash, sha256, type ArtifactInput, type PackageStore, type SignedManifest } from "@platform/napplet-gateway";
+import { PackageInstaller, type PackageStore } from "@platform/napplet-gateway";
+import {
+  computeCatalogId,
+  sha256Hex,
+  verifyManifestEvent,
+  type NappletManifest,
+  type SignedManifestEvent
+} from "@platform/napplet-manifest";
 import { finalizeEvent } from "nostr-tools/pure";
 
 const encoder = new TextEncoder();
@@ -50,27 +57,53 @@ const intentReceived = new Promise((resolve) => {
   const handle = window.napplet.inc.on("napplet:fixture/open", (event) => { results.intentReceived = event.payload?.ok === true; handle.close(); resolve(); });
 });
 const intentResult = await window.napplet.intent.invoke({ archetype: "fixture", action: "open", convention: "napplet:fixture/open", payload: { ok: true } });
-results.intentStructured = intentResult.ok === true && intentResult.handler === "platform-fixture" && typeof intentResult.windowId === "string";
+results.intentStructured = intentResult.ok === true && typeof intentResult.handler === "string" && typeof intentResult.windowId === "string";
 await intentReceived;
 Object.assign(document.documentElement.dataset, Object.fromEntries(Object.entries(results).map(([key, value]) => [key, String(value)])));
 status.textContent = "ready";
 `;
 
-export async function installFixture(store: PackageStore, resourceUrl: string): Promise<string> {
-  if (await store.getActive("platform-fixture")) return "platform-fixture";
-  const html = "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Fixture Napplet</title></head><body><output id=\"fixture-status\">starting</output><label>Resource URL <input data-testid=\"resource-url\"></label><button data-testid=\"resource-request\" type=\"button\">Request resource</button><script type=\"module\" src=\"./fixture.js\"></script></body></html>";
-  const entries = [
-    { path: "index.html", bytes: encoder.encode(html), mediaType: "text/html" },
-    { path: "fixture.js", bytes: encoder.encode(script(resourceUrl)), mediaType: "text/javascript" }
-  ];
-  const declarations = await Promise.all(entries.map(async ({ path, bytes, mediaType }) => ({ path, sha256: await sha256(bytes), mediaType })));
-  const aggregate = await aggregateHash(declarations);
+const FIXTURE_D_TAG = "platform-fixture";
+
+function fixtureHtml(resourceUrl: string): string {
+  return `<!doctype html><html><head><meta charset="UTF-8"><title>Fixture Napplet</title></head><body><output id="fixture-status">starting</output><label>Resource URL <input data-testid="resource-url"></label><button data-testid="resource-request" type="button">Request resource</button><script type="module">${script(resourceUrl)}</script></body></html>`;
+}
+
+export async function installFixture(
+  store: PackageStore,
+  resourceUrl: string,
+  wiredDomains: readonly string[]
+): Promise<string> {
+  const html = fixtureHtml(resourceUrl);
+  const bytes = encoder.encode(html);
+  const artifactHash = await sha256Hex(bytes);
   const requires = ["identity", "outbox", "relay", "storage", "resource", "config", "theme", "intent", "inc", "link", "upload"];
-  const content = JSON.stringify({ dTag: "platform-fixture", title: "Platform Fixture", aggregateHash: aggregate, entrypoint: "index.html", requires, archetypes: [{ slug: "fixture", convention: "napplet:fixture/open" }], artifacts: declarations });
+  const tags = [
+    ["d", FIXTURE_D_TAG],
+    ["title", "Platform Fixture"],
+    ["x", artifactHash],
+    ["z", "fixture"],
+    ["i", "napplet:fixture/open"],
+    ...requires.map((domain) => ["R", domain])
+  ];
   const secret = new Uint8Array(32); secret[31] = 1;
-  const tags = [["d", "platform-fixture"], ["x", aggregate, "aggregate"], ...requires.map((domain) => ["requires", domain]), ...declarations.map((artifact) => ["path", `/${artifact.path}`, artifact.sha256])];
-  const event = finalizeEvent({ kind: 35129, created_at: 1, content, tags }, secret) as SignedManifest;
-  const inputs = new Map<string, ArtifactInput>(entries.map(({ path, bytes, mediaType }) => [path, { bytes, mediaType }]));
-  await new PackageInstaller(store).install(event, inputs, { randomId: () => "built-in-platform-fixture" });
-  return "platform-fixture";
+  const event = finalizeEvent({
+    kind: 35129, created_at: 1, content: "Platform-fixture test napplet.", tags
+  }, secret) as SignedManifestEvent;
+  const verified = verifyManifestEvent(event);
+  const catalogId = await computeCatalogId(verified);
+  const active = await store.getActive(catalogId);
+  if (active?.artifactHash === artifactHash && active.provenance.type === "remote"
+    && active.provenance.event.id === event.id) {
+    return catalogId;
+  }
+  const installer = new PackageInstaller(store, {
+    wiredDomains,
+    missingRequiredDomainPolicy: "reject"
+  });
+  await installer.install(event, bytes, {
+    randomId: () => `built-in-${FIXTURE_D_TAG}-${artifactHash}`,
+    replaceExisting: active !== undefined && active.artifactHash === artifactHash
+  });
+  return catalogId;
 }

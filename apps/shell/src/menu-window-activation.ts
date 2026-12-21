@@ -2,16 +2,16 @@ import type { ManagedNappletWindow } from "@platform/napplet-gateway";
 import type { WidgetGridController } from "./widget-layout.js";
 
 interface OpenWindowLookup {
-  findByDTag(dTag: string): ManagedNappletWindow | undefined;
+  findByCatalogId(catalogId: string): ManagedNappletWindow | undefined;
   show(windowId: string): void;
 }
 
 export const activateOpenWindow = (
   windows: OpenWindowLookup,
   grid: Pick<WidgetGridController, "reveal"> | null,
-  dTag: string
+  catalogId: string
 ): ManagedNappletWindow | undefined => {
-  const existing = windows.findByDTag(dTag);
+  const existing = windows.findByCatalogId(catalogId);
   if (!existing) return undefined;
   windows.show(existing.identity.windowId);
   grid?.reveal(existing.element);

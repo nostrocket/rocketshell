@@ -1,0 +1,148 @@
+import { ArtifactFetchError, ArtifactVerificationError } from "./errors.js";
+import { verifyArtifactBytes } from "./artifact.js";
+import { isSha256Hex } from "./hashing.js";
+import { parseArtifactServer } from "./servers.js";
+import type { NappletManifest } from "./types.js";
+
+export const DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
+
+export interface FetchArtifactOptions {
+  readonly allowLocalhostHttp?: boolean;
+  readonly maxBytes?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly signal?: AbortSignal;
+}
+
+export interface VerifiedArtifact {
+  readonly bytes: Uint8Array;
+  readonly artifactHash: string;
+  readonly server: string;
+}
+
+async function readResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array | undefined> {
+  const header = response.headers?.get?.("content-length");
+  if (header !== null && header !== undefined) {
+    const declared = Number(header);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancellation failures for a rejected response.
+      }
+      return undefined;
+    }
+  }
+  const body = response.body;
+  if (body !== null && body !== undefined && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const result = await reader.read();
+        if (result.done) break;
+        const value = result.value;
+        if (value === undefined) continue;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancellation failures for an oversized response.
+          }
+          return undefined;
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancellation failures for a failed read.
+      }
+      return undefined;
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  }
+  if (typeof response.arrayBuffer === "function") {
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await response.arrayBuffer();
+    } catch {
+      return undefined;
+    }
+    const bytes = new Uint8Array(buffer);
+    if (bytes.byteLength > maxBytes) return undefined;
+    return bytes;
+  }
+  return undefined;
+}
+
+export async function fetchVerifiedArtifact(manifest: NappletManifest, options: FetchArtifactOptions = {}): Promise<VerifiedArtifact> {
+  if (!isSha256Hex(manifest.artifactHash)) {
+    throw new ArtifactVerificationError("Manifest artifact hash must be 64 lowercase hexadecimal characters");
+  }
+  if (manifest.servers.length === 0) {
+    throw new ArtifactFetchError("no-servers", "Napplet manifest does not declare any Blossom server hints for its artifact");
+  }
+  const serverOptions = options.allowLocalhostHttp === true ? { allowLocalhostHttp: true } : {};
+  const parsedServers: string[] = [];
+  for (const raw of manifest.servers) {
+    try {
+      parsedServers.push(parseArtifactServer(raw, serverOptions));
+    } catch {
+      // Invalid server hints are skipped; another valid hint may still succeed.
+    }
+  }
+  if (parsedServers.length === 0) {
+    throw new ArtifactFetchError("invalid-server", "Napplet manifest has no usable Blossom server origin");
+  }
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new RangeError("maxBytes must be a positive safe integer");
+  }
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new ArtifactFetchError("verified-artifact-unavailable", "Fetch API is unavailable for verified artifact download");
+  }
+  const init: RequestInit = {
+    method: "GET",
+    redirect: "manual",
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  };
+  for (const server of parsedServers) {
+    if (options.signal?.aborted) break;
+    let response: Response;
+    try {
+      response = await fetchImpl(server + "/" + manifest.artifactHash, init);
+    } catch {
+      continue;
+    }
+    if (response.redirected || !response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancellation failures for a rejected response.
+      }
+      continue;
+    }
+    const bytes = await readResponseBytes(response, maxBytes);
+    if (bytes === undefined) continue;
+    try {
+      await verifyArtifactBytes(manifest, bytes);
+    } catch {
+      continue;
+    }
+    return { bytes, artifactHash: manifest.artifactHash, server };
+  }
+  throw new ArtifactFetchError("verified-artifact-unavailable", "No Blossom server provided bytes matching the manifest artifact hash");
+}

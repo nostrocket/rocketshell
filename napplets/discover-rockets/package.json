@@ -6,6 +6,7 @@
   "napplet": {
     "dTag": "discover-rockets",
     "title": "Discover Rockets",
+    "description": "Discover and visualize every Sovereign Economic Community rocket and its multi-root hierarchy.",
     "requires": ["outbox", "resource", "identity", "storage"]
   },
   "scripts": {
@@ -21,8 +22,8 @@
     "gsap": "3.15.0"
   },
   "devDependencies": {
-    "@napplet/conformance-cli": "0.2.18",
-    "@napplet/vite-plugin": "0.14.1",
+    "@napplet/conformance-cli": "0.7.8",
+    "@napplet/vite-plugin": "0.19.0",
     "typescript": "5.9.2",
     "vite": "7.1.3",
     "vitest": "3.2.4"

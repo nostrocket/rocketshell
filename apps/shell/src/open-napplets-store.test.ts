@@ -13,14 +13,18 @@ const memoryStorage = (): Storage => {
   };
 };
 
+const TREE_ID = "cat_" + "1".repeat(64);
+const VIEWER_ID = "cat_" + "2".repeat(64);
+const SENDER_ID = "cat_" + "3".repeat(64);
+
 const session: WindowSession = {
-  version: 2,
+  version: 3,
   windows: [
-    { windowId: "tree-1", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: true },
+    { windowId: "tree-1", catalogId: TREE_ID, launch: { type: "installed", catalogId: TREE_ID }, hidden: true },
     {
-      windowId: "viewer-1", dTag: "problem-viewer", hidden: false, replacesWindowId: "tree-1",
+      windowId: "viewer-1", catalogId: VIEWER_ID, hidden: false, replacesWindowId: "tree-1",
       launch: {
-        type: "intent", sender: "navigate-problem-tree", convention: "napplet:note/open",
+        type: "intent", sender: SENDER_ID, convention: "napplet:note/open",
         payload: { target: { type: "event", id: "problem-id" } }
       }
     }
@@ -32,13 +36,13 @@ describe("window session store", () => {
   it("preserves adjacent DAG and viewer order across refresh", () => {
     const storage = memoryStorage();
     const adjacent: WindowSession = {
-      version: 2,
+      version: 3,
       windows: [
-        { windowId: "tree-1", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false },
+        { windowId: "tree-1", catalogId: TREE_ID, launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false },
         {
-          windowId: "viewer-1", dTag: "problem-viewer", hidden: false,
+          windowId: "viewer-1", catalogId: VIEWER_ID, hidden: false,
           launch: {
-            type: "intent", sender: "navigate-problem-tree", convention: "napplet:note/open",
+            type: "intent", sender: SENDER_ID, convention: "napplet:note/open",
             payload: { target: { type: "event", id: "problem-id" } }
           }
         }
@@ -46,39 +50,37 @@ describe("window session store", () => {
     };
     createWindowSessionStore(storage).set(adjacent);
     expect(createWindowSessionStore(storage).get()).toEqual(adjacent);
-    expect(createWindowSessionStore(storage).get().windows.map(({ dTag }) => dTag)).toEqual([
-      "navigate-problem-tree", "problem-viewer"
-    ]);
+    expect(createWindowSessionStore(storage).get().windows.map(({ catalogId }) => catalogId)).toEqual([TREE_ID, VIEWER_ID]);
   });
 
   it("drops stale replacement state when DAG and viewer are both visible", () => {
     const storage = memoryStorage();
-    storage.setItem("shell.window-session.v2", JSON.stringify({
-      version: 2,
+    storage.setItem("shell.window-session.v3", JSON.stringify({
+      version: 3,
       windows: [
-        { windowId: "tree-1", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false },
+        { windowId: "tree-1", catalogId: TREE_ID, launch: { type: "installed", catalogId: TREE_ID }, hidden: false },
         {
-          windowId: "viewer-1", dTag: "problem-viewer", hidden: false, replacesWindowId: "tree-1",
+          windowId: "viewer-1", catalogId: VIEWER_ID, hidden: false, replacesWindowId: "tree-1",
           launch: {
-            type: "intent", sender: "navigate-problem-tree", convention: "napplet:note/open",
+            type: "intent", sender: SENDER_ID, convention: "napplet:note/open",
             payload: { target: { type: "event", id: "problem-id" } }
           }
         }
       ]
     }));
     expect(createWindowSessionStore(storage).get().windows).toEqual([
-      { windowId: "tree-1", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false },
+      { windowId: "tree-1", catalogId: TREE_ID, launch: { type: "installed", catalogId: TREE_ID }, hidden: false },
       {
-        windowId: "viewer-1", dTag: "problem-viewer", hidden: false,
+        windowId: "viewer-1", catalogId: VIEWER_ID, hidden: false,
         launch: {
-          type: "intent", sender: "navigate-problem-tree", convention: "napplet:note/open",
+          type: "intent", sender: SENDER_ID, convention: "napplet:note/open",
           payload: { target: { type: "event", id: "problem-id" } }
         }
       }
     ]);
   });
 
-  it("persists direct and intent-created windows with focus state", () => {
+  it("persists direct, installed, and intent-created windows with focus state", () => {
     const storage = memoryStorage();
     createWindowSessionStore(storage).set(session);
     expect(createWindowSessionStore(storage).get()).toEqual(session);
@@ -86,49 +88,36 @@ describe("window session store", () => {
 
   it("ignores corrupt session entries while retaining valid windows", () => {
     const storage = memoryStorage();
-    storage.setItem("shell.window-session.v2", JSON.stringify({
-      version: 2,
-      windows: [session.windows[0], { windowId: "bad", dTag: 3, launch: null }],
+    storage.setItem("shell.window-session.v3", JSON.stringify({
+      version: 3,
+      windows: [session.windows[0], { windowId: "bad", catalogId: 3, launch: null }],
       focusedWindowId: "tree-1"
     }));
     expect(createWindowSessionStore(storage).get()).toEqual({
-      version: 2, windows: [session.windows[0]], focusedWindowId: "tree-1"
+      version: 3, windows: [session.windows[0]], focusedWindowId: "tree-1"
     });
   });
 
-  it("migrates legacy direct windows and removes legacy storage on save", () => {
+  it("discards legacy d-tag-keyed sessions instead of guessing catalog identities", () => {
     const storage = memoryStorage();
-    storage.setItem("shell.open-napplets", JSON.stringify([
-      { coordinate: "tree-coordinate", dTag: "navigate-problem-tree" }
-    ]));
+    storage.setItem("shell.window-session.v2", JSON.stringify({
+      version: 2,
+      windows: [{ windowId: "tree-1", dTag: "navigate-problem-tree", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false }]
+    }));
+    storage.setItem("shell.open-napplets", JSON.stringify([{ coordinate: "tree-coordinate", dTag: "navigate-problem-tree" }]));
+    expect(createWindowSessionStore(storage).get()).toEqual({ version: 3, windows: [] });
+
     const store = createWindowSessionStore(storage);
-    expect(store.get()).toEqual({
-      version: 2,
-      windows: [{
-        windowId: "legacy-0", dTag: "navigate-problem-tree",
-        launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false
-      }]
-    });
-    store.set(store.get());
+    store.set(session);
+    expect(storage.getItem("shell.window-session.v2")).toBeNull();
     expect(storage.getItem("shell.open-napplets")).toBeNull();
-  });
-
-  it("retains coordinate-only legacy windows for launcher resolution", () => {
-    const storage = memoryStorage();
-    storage.setItem("shell.open-napplets", JSON.stringify(["tree-coordinate"]));
-    expect(createWindowSessionStore(storage).get()).toEqual({
-      version: 2,
-      windows: [{
-        windowId: "legacy-0", launch: { type: "direct", coordinate: "tree-coordinate" }, hidden: false
-      }]
-    });
   });
 
   it("reports storage failures without breaking startup", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const storage = memoryStorage();
     storage.getItem = () => { throw new Error("blocked"); };
-    expect(createWindowSessionStore(storage).get()).toEqual({ version: 2, windows: [] });
+    expect(createWindowSessionStore(storage).get()).toEqual({ version: 3, windows: [] });
     expect(warn).toHaveBeenCalledWith("Unable to read saved Napplet window session", expect.any(Error));
     warn.mockRestore();
   });

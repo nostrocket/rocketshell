@@ -1,6 +1,6 @@
 import type { InstallationRecord, PackageStore, StageOptions, StoredArtifact } from "./types.js";
 
-const key = (dTag: string, hash: string): string => `${dTag}\0${hash}`;
+const key = (catalogId: string, artifactHash: string): string => catalogId + "\0" + artifactHash;
 
 export class MemoryPackageStore implements PackageStore {
   readonly #staged = new Map<string, InstallationRecord>();
@@ -8,31 +8,42 @@ export class MemoryPackageStore implements PackageStore {
   readonly #active = new Map<string, string>();
 
   async stage(record: InstallationRecord, options: StageOptions = {}): Promise<void> {
-    if (this.#committed.has(key(record.dTag, record.aggregateHash)) && !options.replaceExisting) throw new Error("Package version already committed");
+    if (this.#committed.has(key(record.catalogId, record.artifactHash)) && !options.replaceExisting) {
+      throw new Error("Package version already committed");
+    }
     this.#staged.set(record.installationId, structuredClone(record));
   }
+
   async commit(installationId: string): Promise<void> {
     const record = this.#staged.get(installationId);
     if (!record) throw new Error("Unknown staged installation");
-    this.#committed.set(key(record.dTag, record.aggregateHash), record);
+    this.#committed.set(key(record.catalogId, record.artifactHash), record);
     this.#staged.delete(installationId);
   }
-  async activate(dTag: string, aggregateHash: string): Promise<void> {
-    if (!this.#committed.has(key(dTag, aggregateHash))) throw new Error("Cannot activate uncommitted package");
-    this.#active.set(dTag, aggregateHash);
+
+  async activate(catalogId: string, artifactHash: string): Promise<void> {
+    if (!this.#committed.has(key(catalogId, artifactHash))) throw new Error("Cannot activate uncommitted package");
+    this.#active.set(catalogId, artifactHash);
   }
-  async get(dTag: string, aggregateHash: string): Promise<InstallationRecord | undefined> {
-    const record = this.#committed.get(key(dTag, aggregateHash));
+
+  async get(catalogId: string, artifactHash: string): Promise<InstallationRecord | undefined> {
+    const record = this.#committed.get(key(catalogId, artifactHash));
     return record ? structuredClone(record) : undefined;
   }
-  async getActive(dTag: string): Promise<InstallationRecord | undefined> {
-    const hash = this.#active.get(dTag); return hash ? this.get(dTag, hash) : undefined;
+
+  async getActive(catalogId: string): Promise<InstallationRecord | undefined> {
+    const hash = this.#active.get(catalogId);
+    return hash ? this.get(catalogId, hash) : undefined;
   }
+
   async listActive(): Promise<InstallationRecord[]> {
-    return Promise.all([...this.#active].map(([dTag, hash]) => this.get(dTag, hash))).then((records) => records.filter((record): record is InstallationRecord => Boolean(record)));
+    return Promise.all([...this.#active].map(([catalogId, hash]) => this.get(catalogId, hash)))
+      .then((records) => records.filter((record): record is InstallationRecord => Boolean(record)));
   }
-  async getArtifact(dTag: string, aggregateHash: string, path: string): Promise<StoredArtifact | undefined> {
-    return (await this.get(dTag, aggregateHash))?.artifacts.find((artifact) => artifact.path === path);
+
+  async getArtifact(catalogId: string, artifactHash: string): Promise<StoredArtifact | undefined> {
+    return (await this.get(catalogId, artifactHash))?.artifact;
   }
+
   async discard(installationId: string): Promise<void> { this.#staged.delete(installationId); }
 }

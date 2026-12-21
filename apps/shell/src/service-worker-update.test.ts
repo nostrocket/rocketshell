@@ -23,7 +23,7 @@ describe("service-worker update coordination", () => {
   it("activates immediately when no Napplet window is live", () => {
     const state = setup();
     const coordinator = coordinateServiceWorkerUpdates(state.registration, state.container, state.options);
-    expect(state.worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ protocolVersion: 1, type: "ACTIVATE_UPDATE" }));
+    expect(state.worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ protocolVersion: 2, type: "ACTIVATE_UPDATE" }));
     expect(state.options.confirmActivation).not.toHaveBeenCalled();
     state.container.dispatchEvent(new Event("controllerchange"));
     expect(state.options.reload).toHaveBeenCalledOnce();

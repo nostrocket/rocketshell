@@ -14,9 +14,12 @@
   },
   "dependencies": {
     "@kehto/shell": "0.20.0",
+    "@napplet/core": "0.31.1",
+    "@napplet/nap": "0.31.1",
     "@platform/host-services": "workspace:*",
     "@platform/kehto-adapters": "workspace:*",
     "@platform/napplet-gateway": "workspace:*",
+    "@platform/napplet-manifest": "workspace:*",
     "@platform/nostr-engine": "workspace:*",
     "@project/platform-nap-contract": "workspace:*",
     "gsap": "^3.15.0",

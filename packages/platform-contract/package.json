@@ -3,13 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "check": "tsc --noEmit", "test": "vitest run" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
   "dependencies": {
     "@napplet/core": "0.31.1",
     "@napplet/nap": "0.31.1"
   },
   "devDependencies": {
-    "@napplet/conformance": "0.16.1"
+    "@napplet/conformance": "0.32.0"
   }
 }

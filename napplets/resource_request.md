@@ -17,17 +17,18 @@ This design keeps network authority in the shell. Napplet code receives only byt
 
 ## 1. Declare the resource domain
 
-Add `resource` to the NIP-5A manifest requirements. Exact build configuration depends on the project toolchain; with `@napplet/vite-plugin`, the relevant part is:
+Add `resource` to the NIP-5D manifest requirements as a required `R` tag (or as `O` only if the feature is optional). With `@napplet/vite-plugin`, the plugin option is still named `requires` and maps to the manifest `R` tag:
 
 ```ts
 nip5aManifest({
   nappletType: 'my-napplet',
+  description: 'Request external media through the shell.',
   requires: ['resource'],
   artifactMode: 'single-file',
 });
 ```
 
-List all other NAP domains used by the napplet too. Preserve the single-file artifact: runtime scripts and static assets must be folded into built `index.html`.
+List all other NAP domains used by the napplet too. `R`/`O` declarations are routing hints, not capability grants: the shell grants only domains it actually wires. Preserve the single-file artifact: runtime scripts and static assets must be folded into built `index.html`.
 
 When remote resources are optional, test domain availability after runtime injection and provide fallback UI:
 

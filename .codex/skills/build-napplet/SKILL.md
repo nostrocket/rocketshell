@@ -1,6 +1,6 @@
 ---
 name: build-napplet
-description: Use when writing a napplet (sandboxed Nostr iframe app) - Vite setup, the NIP-5A manifest plugin, runtime-injected window.napplet, the @napplet/sdk API for every current package-implemented NAP domain, OUTBOX-first event access, relay as explicit escape hatch, optional NAP-KEYS shortcuts/keybindings, post-injection optional-domain fallback checks, and the single-file artifact rule. Pairs with design-napplet (plan first), port-nostr-app (for migrations), and test-napplet (verify before publish).
+description: Use when writing a napplet (sandboxed Nostr iframe app) - Vite setup with the NIP-5D manifest plugin, runtime-injected window.napplet, the @napplet/sdk API for every current package-implemented NAP domain, OUTBOX-first event access, relay as explicit escape hatch, optional NAP-KEYS shortcuts/keybindings, post-injection optional-domain fallback checks, and the single-file artifact rule. Pairs with design-napplet (plan first), port-nostr-app (for migrations), and test-napplet (verify before publish).
 ---
 
 # Building a Napplet
@@ -82,8 +82,8 @@ Keep workspace-owned files and make only project-specific edits:
 
 - `package.json`: package name only, plus dependencies only when the feature
   truly needs them.
-- `vite.config.ts`: hard `requires` and optional config schema; preserve the
-  manifest d-tag.
+- `vite.config.ts`: manifest `description`, hard `requires` (`R`), optional
+  `optional` (`O`), and `archetypes` (`z`/`i`); preserve the manifest `d` tag.
 - `index.html`: title/root markup that the UI needs.
 - `src/main.ts` and `src/styles.css`: application behavior and presentation.
 - `README.md` and `docs/*`: project-specific usage, boundaries, and verification
@@ -105,9 +105,11 @@ change them:
 
 ## Step 3 — Configure build requirements
 
-Sibling napplets already wire `nip5aManifest`. Update hard `requires` rather
-than replacing config. `nip5aManifest` hashes build output and writes a local
-sidecar. `nappletType` is manifest d-tag metadata.
+Sibling napplets already wire `nip5aManifest`. Update manifest options rather
+than replacing the config. `nip5aManifest` is the upstream compatibility export
+name; current versions emit NIP-5D manifest fields into `.nip5a-manifest.json`,
+including a single artifact `x` SHA-256 and `R`/`O`/`z`/`i` tags. `nappletType` is
+named kind-35129 `d` metadata and `description` is required non-empty plain text.
 
 ```ts
 // vite.config.ts
@@ -118,27 +120,32 @@ export default defineConfig({
   plugins: [
     nip5aManifest({
       nappletType: 'my-napplet',
+      title: 'My Napplet',
+      description: 'One precise job.',
       artifactMode: 'single-file',   // fold assets + keep inline scripts in one index.html
-      // requires: ['outbox', 'storage'], // hard requirements only; omit optional enhancements
+      requires: ['outbox', 'storage'], // maps to manifest R tags; hard requirements only
+      // optional: ['resource'],      // maps to manifest O tags; enhancements with fallback
     }),
   ],
 });
 ```
 
-The aggregate hash is computed into `.nip5a-manifest.json`; it is not injected
-as a meta tag. Builds remain unsigned locally.
+The single artifact `x` SHA-256 is computed into `.nip5a-manifest.json`; it is
+not injected as a meta tag. Builds remain unsigned locally; never use an
+environment-variable signing key.
 
 ### Describe archetypes with stable conventions
 
-When the napplet fulfills an archetype role, use the current `archetypes` option and one stable, queryless convention identity per entry. The convention must use `napplet:<archetype>/<intent>`, while its archetype segment remains independent from the role `slug` under the living NAP-INTENT specification.
+When the napplet fulfills an archetype role, use the current `archetypes` option and one stable, queryless convention identity per entry. The convention must use `napplet:<archetype>/<intent>`, while its archetype segment remains independent from the role `slug` under the living NAP-INTENT specification. Optional `params` are ordered advertised parameter names, not event-kind constraints.
 
 ```ts
 archetypes: [
   { slug: 'note', convention: 'napplet:note/open' },
+  { slug: 'composer', convention: 'napplet:composer/problem-edit', params: ['problemId'] },
 ]
 ```
 
-This emits `["archetype", "note", "napplet:note/open"]`. Never put a query in manifest discovery metadata or invent payload, version, or negotiation fields.
+This emits `["z", "note"]` plus `["z", "composer"]` and matching `["i", "napplet:note/open"]` / `["i", "napplet:composer/problem-edit", "problemId"]` tags. A convention is eligible for dispatch only when its archetype segment matches a `z` on the same manifest. Legacy combined `["archetype", ...]` tags are not valid NIP-5D/NAP-INTENT dispatch contracts and must not be used. Never put a query in manifest discovery metadata or invent payload, version, or negotiation fields.
 
 ## Step 4 — Read And Publish Nostr Events Through Outbox First
 
@@ -290,8 +297,9 @@ percent encoding, repeated decoded name, or query plus explicit payload throws
 synchronously; use a queryless topic plus explicit payload for structured or
 non-text data.
 
-NAP-INTENT dispatches by archetype through `invoke(request)` or
-`open(archetype, payload?, opts?)`:
+NAP-INTENT dispatches through `invoke(request)` or
+`open(archetype, payload?, opts?)` against handlers discovered from manifest
+`z`/`i` contracts:
 
 ```ts
 import { intent } from '@napplet/sdk';
@@ -306,7 +314,15 @@ if (!result.handled) showIntentError(result.error);
 
 Results contain required `ok`, `archetype`, `action`, and `handled` fields.
 Archetype routing and optional convention-based payload interpretation are
-orthogonal.
+orthogonal. Manifest `z` + `i` tags are the only catalog contract source; legacy
+combined `archetype` tags must not substitute for them. Catalog identifiers in
+candidates, explicit handlers, results, and delivery senders are opaque
+runtime-assigned ids that distinguish publishers, kinds, and snapshots; preserve
+them exactly and never interpret them as `d` tags, addresses, or instance ids.
+Delivery sender is derived by the runtime from the authenticated endpoint's
+verified manifest, and `default`/`choose` are reserved handler-selection names.
+Missing or unusable mappable advertisements contribute no dispatch contract
+without invalidating an otherwise valid manifest.
 
 Payload choices remain local to a real upstream convention, so validate every
 received value. Subscriptions, manifest discovery, and routing stay exact on the
@@ -474,8 +490,9 @@ their exact boundary:
 | `webrtc` | The napplet needs shell-mediated WebRTC signaling/session setup. |
 
 Use `window.napplet?.domain` only for optional-domain fallback checks after
-runtime injection. Declare bare domain names in `requires` only for hard
-requirements.
+runtime injection. Put bare domain names in `requires` (manifest `R` tags) only
+for hard requirements and in `optional` (manifest `O` tags) for enhancements
+with fallback. `R`/`O` declarations are routing hints, never capability grants.
 
 ## Workspace Validation
 

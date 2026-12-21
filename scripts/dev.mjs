@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, watch } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,25 +29,9 @@ const viteBinary = (cwd) => {
   return binary;
 };
 
-const walkFiles = (directory) => {
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    return entry.isDirectory() ? walkFiles(path) : [path];
-  });
-};
-
 const artifactDigest = (nappletDir) => {
-  const dist = join(nappletDir, "dist");
-  const files = walkFiles(dist)
-    .map((path) => relative(dist, path).split(sep).join("/"))
-    .filter((path) => path !== ".nip5a-manifest.json")
-    .sort();
-  const hash = createHash("sha256");
-  for (const file of files) {
-    hash.update(file).update("\0").update(readFileSync(join(dist, file)));
-  }
-  return hash.digest("hex");
+  const indexPath = join(nappletDir, "dist", "index.html");
+  return createHash("sha256").update(readFileSync(indexPath)).digest("hex");
 };
 
 const prefixOutput = (label, output, target) => {

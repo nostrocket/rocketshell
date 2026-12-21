@@ -87,8 +87,15 @@ degrade gracefully unless it is a hard manifest requirement.
 ### Cross-napplet roles and messages
 
 For an `intent` feature, record the role slug and stable, queryless convention
-identity that callers use: `napplet:<archetype>/<intent>`. A published archetype
-advertises one contract in an `['archetype', slug, convention]` manifest tag, for example `['archetype', 'note', 'napplet:note/open']`.
+identity that callers use: `napplet:<archetype>/<intent>`. Current NIP-5D
+manifests advertise the role with a `z` tag and the accepted intent with a
+matching `i` tag (convention followed by ordered advertised parameter names),
+for example `['z', 'note']` plus `['i', 'napplet:note/open']`. A contract is
+eligible only when the convention's archetype segment matches a `z` on the same
+manifest. Legacy combined `['archetype', slug, convention]` tags are invalid for
+dispatch. NAP-INTENT matches conventions exactly and assigns opaque catalog ids
+that distinguish publishers, kinds, and snapshots; delivery sender identity is
+derived from the verified manifest, not payload.
 
 For `inc`, name the exact opaque topic the feature emits or subscribes to. Each
 subscription receives one `IncEvent` containing a runtime-attested sender and
@@ -149,10 +156,12 @@ Use `relay` as an escape hatch only when the feature genuinely needs relay-local
 ## Step 2 — Declare requirements vs. optional
 
 - **Hard requirement** → list bare NAP domain names in the vite-plugin
-  `requires: [...]` only when the napplet cannot perform its core task without
-  that domain, so a shell can refuse/inform up front.
-- **Optional enhancement** → no manifest entry; guard after runtime injection
-  with `if (window.napplet?.domain)` and provide a fallback.
+  `requires: [...]` (manifest `R` tags) only when the napplet cannot perform its
+  core task without that domain, so a shell can refuse/inform up front.
+- **Optional enhancement** → list in vite-plugin `optional: [...]` (manifest `O`
+  tags) if the manifest should advertise it, and guard after runtime injection
+  with `if (window.napplet?.domain)` plus a fallback. Manifest `R`/`O`
+  declarations are routing hints, never capability grants.
 
 State which is which in the spec. Prefer optional + graceful degradation over
 hard requirements. Do not add `keys` to `requires` when local buttons, menus,
@@ -176,11 +185,12 @@ Produce a short block the build step consumes:
 nappletType: <kebab d-tag, e.g. "note-feed">
 purpose: <one line>
 NAPs used: outbox (req), common (opt), identity (opt), storage (req), resource (opt)
-requires: []        # hard requirements only; keep optional enhancements out
+requires: []        # maps to manifest R tags; hard requirements only
+optional: []        # maps to manifest O tags; enhancements with fallback
 optional domains and fallbacks: resource -> show initials when avatar fetch unavailable; keys -> use buttons/menu when shell key reservation is absent
 SDK helpers: outbox.query, outbox.subscribe, common.getProfile, storage.getItem, resource.bytes
 config schema: <fields or "none">
-archetype metadata: <none, or slug + stable queryless convention identity>
+archetype metadata: <none, or `z` slug + matching `i` convention and ordered params>
 INC topics and payload validation: <none, or exact opaque topic + upstream convention/local validation boundary>
 intent dispatch: <none, or invoke/open request + handling-result behavior>
 layout: <tiny state> / <large state>, responsive strategy

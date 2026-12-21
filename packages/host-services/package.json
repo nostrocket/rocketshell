@@ -3,13 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "check": "tsc --noEmit", "test": "vitest run" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
   "dependencies": {
     "@kehto/runtime": "0.22.0",
     "@kehto/services": "0.20.0",
+    "@napplet/core": "0.31.1",
     "@napplet/nap": "0.31.1",
     "@platform/napplet-gateway": "workspace:*",
+    "@platform/napplet-manifest": "workspace:*",
     "@project/platform-nap-contract": "workspace:*",
     "applesauce-core": "6.2.0"
   }

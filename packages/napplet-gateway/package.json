@@ -3,11 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./worker": "./src/worker-index.ts" },
-  "scripts": { "check": "tsc --noEmit", "test": "vitest run" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker": "./src/worker-index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
   "dependencies": {
     "@kehto/shell": "0.20.0",
+    "@napplet/core": "0.31.1",
+    "@napplet/nap": "0.31.1",
+    "@platform/napplet-manifest": "workspace:*",
     "@project/platform-nap-contract": "workspace:*",
     "nostr-tools": "2.24.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.2.9"
   }
 }

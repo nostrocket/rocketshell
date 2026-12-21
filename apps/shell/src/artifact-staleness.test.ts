@@ -5,24 +5,18 @@ import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { builtInNappletBuildId, builtInNapplets, discoverBuiltInNapplets, nappletRegistryJson, packagedRegistryDrift, staleNapplets } from "../vite.napplets.js";
 import { isRetiredShellCache, shellCacheName } from "./service-worker-cache";
+import { writeBuiltInNapplet } from "../test-support/napplet-fixture.js";
 
 const repositoryRoot = resolve(__dirname, "../../..");
 const shellDist = resolve(__dirname, "../dist");
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-const napplet = (root: string, name: string, options: { source: number; artifact: number; body?: string }) => {
-  const app = join(root, "napplets", name);
-  mkdirSync(join(app, "src"), { recursive: true });
-  mkdirSync(join(app, "dist"), { recursive: true });
-  writeFileSync(join(app, "package.json"), JSON.stringify({ name, napplet: { dTag: name, requires: [] } }));
-  const source = join(app, "src", "main.ts");
-  const artifact = join(app, "dist", "index.html");
-  writeFileSync(source, "export {};");
-  writeFileSync(artifact, options.body ?? "<html></html>");
-  utimesSync(source, options.source, options.source);
-  utimesSync(artifact, options.artifact, options.artifact);
-  return { app, source, artifact };
-};
+const napplet = (root: string, name: string, options: { source: number; artifact: number; body?: string }) =>
+  writeBuiltInNapplet(root, name, {
+    body: options.body ?? "<html></html>",
+    sourceMtime: options.source,
+    artifactMtime: options.artifact
+  });
 
 const workspace = () => mkdtempSync(join(tmpdir(), "artifact-staleness-"));
 
@@ -37,10 +31,11 @@ describe("source-newer-than-artifact detection", () => {
 
   it("treats a rebuilt artifact as fresh again", () => {
     const root = workspace();
-    const { artifact } = napplet(root, "alpha", { source: 2_000, artifact: 1_000 });
+    const { artifactPath } = napplet(root, "alpha", { source: 2_000, artifact: 1_000 });
     expect(staleNapplets(root)).toEqual(["alpha"]);
-    utimesSync(artifact, 3_000, 3_000);
+    napplet(root, "alpha", { source: 2_000, artifact: 3_000 });
     expect(staleNapplets(root)).toEqual([]);
+    expect(existsSync(artifactPath)).toBe(true);
   });
 });
 
@@ -61,10 +56,10 @@ describe("packaged-snapshot drift detection", () => {
 
   it("detects a changed artifact behind an unchanged snapshot", () => {
     const root = workspace();
-    const { artifact } = napplet(root, "alpha", { source: 1_000, artifact: 2_000 });
+    napplet(root, "alpha", { source: 1_000, artifact: 2_000 });
     const outDir = join(root, "out");
     packageInto(root, outDir);
-    writeFileSync(artifact, "<html>rebuilt</html>");
+    napplet(root, "alpha", { body: "<html>rebuilt</html>", source: 1_000, artifact: 2_000 });
     expect(packagedRegistryDrift(root, outDir, "/")).toMatch(/different Napplet artifacts/);
   });
 
@@ -104,12 +99,14 @@ describe("preview refuses to serve a stale snapshot", () => {
 
   it("throws when the packaged snapshot no longer matches the artifacts", () => {
     const root = workspace();
-    const { artifact } = napplet(root, "alpha", { source: 1_000, artifact: 2_000 });
+    napplet(root, "alpha", { source: 1_000, artifact: 2_000 });
     const outDir = join(root, "app", "dist");
     mkdirSync(outDir, { recursive: true });
     const plugin = configure(root, outDir, "/");
     expect(() => plugin.configurePreviewServer()).toThrow(/stale shell build/);
-    writeFileSync(artifact, "<html>rebuilt</html>");
+    writeFileSync(join(outDir, "napplets.json"), nappletRegistryJson(discoverBuiltInNapplets(root), "/", false));
+    expect(() => plugin.configurePreviewServer()).not.toThrow();
+    napplet(root, "alpha", { body: "<html>rebuilt</html>", source: 1_000, artifact: 2_000 });
     expect(() => plugin.configurePreviewServer()).toThrow(/stale shell build/);
   });
 });
@@ -117,9 +114,9 @@ describe("preview refuses to serve a stale snapshot", () => {
 describe("service worker cache identity", () => {
   it("changes whenever built-in Napplet bytes change", () => {
     const root = workspace();
-    const { artifact } = napplet(root, "alpha", { source: 1_000, artifact: 2_000, body: "first" });
+    napplet(root, "alpha", { source: 1_000, artifact: 2_000, body: "first" });
     const before = builtInNappletBuildId(root);
-    writeFileSync(artifact, "second");
+    napplet(root, "alpha", { source: 1_000, artifact: 2_000, body: "second" });
     expect(builtInNappletBuildId(root)).not.toBe(before);
   });
 
@@ -145,19 +142,20 @@ describe("service worker cache identity", () => {
 
 describe("this repository's packaged shell", () => {
   it.runIf(existsSync(join(shellDist, "napplets.json")))(
-    "serves byte-identical artifacts to every napplets/*/dist it packaged",
+    "serves byte-identical single artifacts to every napplets/*/dist it packaged",
     () => {
       const snapshot = JSON.parse(readFileSync(join(shellDist, "napplets.json"), "utf8")) as {
-        napplets: { dTag: string; files: { path: string; sha256: string }[] }[];
+        version: number;
+        napplets: { dTag: string; artifactHash: string }[];
       };
+      expect(snapshot.version).toBe(2);
       expect(snapshot.napplets.length).toBeGreaterThan(0);
       for (const item of snapshot.napplets) {
-        for (const file of item.files) {
-          const packaged = join(shellDist, "napplets", item.dTag, file.path);
-          const source = join(repositoryRoot, "napplets", item.dTag, "dist", file.path);
-          expect(sha256(readFileSync(packaged)), `${item.dTag}/${file.path} packaged copy`).toBe(file.sha256);
-          expect(sha256(readFileSync(source)), `${item.dTag}/${file.path} source of truth`).toBe(file.sha256);
-        }
+        const packaged = join(shellDist, "napplets", item.dTag, "index.html");
+        const source = join(repositoryRoot, "napplets", item.dTag, "dist", "index.html");
+        expect(sha256(readFileSync(packaged)), `${item.dTag} packaged index.html`).toBe(item.artifactHash);
+        expect(sha256(readFileSync(source)), `${item.dTag} source index.html`).toBe(item.artifactHash);
+        expect(existsSync(join(shellDist, "napplets", item.dTag, ".nip5a-manifest.json"))).toBe(false);
       }
     }
   );

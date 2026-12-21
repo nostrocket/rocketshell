@@ -50,6 +50,13 @@ npx napplet-conformance ./dist
 
 Exit codes: `0` conformant, `1` non-conformant, `2` usage/runtime error.
 
+The CLI proves protocol/runtime conformance against its reference shell. In a
+local sidecar-only workflow it has no resolved signed manifest event, so it may
+skip manifest-event checks; do not claim a signed manifest event was validated
+when the report says it was skipped. Manifest structure, single-`x` hashing, and
+sidecar/package agreement are covered by repository manifest and shell build
+tests.
+
 For a visual, live report (like `vitest --ui`):
 
 ```bash
@@ -62,9 +69,13 @@ Failures map to a NIP-5D / NAP requirement — fix the napplet, not the check. C
 
 - **Boot failure** — the runtime did not inject `window.napplet` before app code ran, or a top-level throw blocked boot.
 - **Malformed envelope** — a message that isn't a valid `{ type: "domain.action", … }` for its NAP. Re-check arguments to the `window.napplet.*` call.
-- **Manifest problem** — missing or invalid signed manifest tags. Confirm the
-  build/deploy tool emitted the NIP-5A `d`, `path`, and aggregate `x` tags;
-  required capabilities belong in `requires` tags on that manifest event.
+- **Manifest problem** — missing or invalid NIP-5D manifest tags. Confirm the
+  build/deploy tool emitted the correct kind (`35129` named, `15129` root, or
+  `5129` snapshot), exactly one non-empty `d` only on named `35129`, exactly one
+  lowercase 64-hex `x` matching `sha256(dist/index.html)`, non-empty plain-text
+  `content`, required domains as bare `R` tags, optional domains as `O` tags, and
+  archetype roles as `z` tags with eligible `i` convention/parameter tags. Legacy
+  path/aggregate/`requires` tags and combined `archetype` tags are rejected.
 - **Forbidden global** — the bundle references `fetch`, `localStorage`, `window.nostr`, `XMLHttpRequest`, `WebSocket`, etc. Replace with `resource.bytes` / `storage` / `relay`. (Static scan — even unreachable references flag.)
 
 A check that fails a spec-faithful napplet but passes only this toolchain is a tooling bug — flag it; do not work around it.

@@ -12,7 +12,7 @@ pnpm build
 ```
 
 Production files are written to `apps/shell/dist`. The default build uses `/`
-as its base path; `pnpm --filter @platform/shell build:github` uses `/shell/`.
+as its base path; `pnpm --filter @platform/shell build:github` uses `/rocketshell/`.
 
 ## Local agent skills
 
@@ -55,8 +55,9 @@ scope; both copies must remain aligned.
   host-rendered settings editing.
 - **NAP-THEME** (`theme`): current-theme queries and automatic theme-change
   broadcasts.
-- **NAP-INTENT** (`intent`): installed-handler discovery, defaults, chooser and
-  explicit-handler authorization, archetype dispatch, window reuse or creation,
+- **NAP-INTENT** (`intent`): installed-handler discovery from manifest `z`/`i`
+  contracts, catalog-ID-keyed defaults and explicit-handler authorization,
+  exact convention matching, derived sender identity, window reuse or creation,
   and ready-gated payload delivery.
 - **NAP-INC** (`inc`): exact-match topics, subscriptions, authenticated sender
   attribution, peer channels, broadcast, listing, closure, and window-lifecycle
@@ -67,8 +68,10 @@ scope; both copies must remain aligned.
   The active account's BUD-03 server list takes precedence over fallback
   servers configured in shell preferences.
 
-Hard requirements are declared by signed NIP-5D manifest. A package requiring
-an unavailable domain is rejected before its code runs. Optional domains are
+Hard requirements are declared by signed NIP-5D manifest `R` tags and optional
+declarations by `O` tags. These tags are routing hints, not capability grants;
+the shell grants only domains it actually wires. A package requiring an
+unavailable domain is rejected before its code runs. Optional domains are
 feature-detected after runtime injection and must degrade without breaking the
 napplet's core task.
 
@@ -98,23 +101,36 @@ Paste a named NIP-5D coordinate into the loader:
 ```
 
 Coordinates also work as deep links through the `napplet` query parameter. The
-shell resolves the latest signed manifest, downloads artifacts only from signed
-server hints, verifies every artifact and aggregate hash, commits atomically,
-then opens the verified package.
+shell resolves the latest signed manifest of kinds `5129`, `15129`, or `35129`,
+checks its signature, fetches the single self-contained `index.html` artifact by
+its manifest `x` SHA-256 from signed `server` Blossom hints, verifies the bytes,
+and opens the verified artifact. Runtime identity is derived from verified
+manifest data and verified bytes, never from a caller-supplied identifier.
+
+Gap 1 covers manifest parsing, artifact verification, catalog identity, and
+storage/routing migration. Full NIP-5D runtime identity compliance still
+requires the Gap 2 port handoff and embedding CSP hardening; the current shell
+continues to use the window transport until that work lands.
 
 ## Built-in Napplets
 
 Napplet source, authoring documentation, and examples live only under
 [`napplets/`](napplets/). Workspace packages named `@platform/*-napplet` build
-before the shell. Mark a
-package as loadable by adding `napplet` metadata to its `package.json` with a
-stable `dTag`, title, required domains, and optional archetype conventions. Its
-build must produce `dist/index.html`.
+before the shell. Mark a package as loadable with `package.json#napplet`
+metadata whose description, title, `requires` (`R`), `optional` (`O`), and
+`archetypes` (`z`/`i`) agree with its Vite manifest options. Its build must
+produce one self-contained `dist/index.html` plus the plugin-generated
+`.nip5a-manifest.json` sidecar (the upstream compatibility filename; it carries
+current NIP-5D manifest data).
 
-Development serves discovered artifacts under `/napplets.dev/` and generates
-`/napplets.dev.json`. Production copies each complete `dist/` tree under
-`apps/shell/dist/napplets/` and generates `napplets.json`. At startup, built-ins
-enter the same package store, capability bridge, sandbox, and window manager as
+Development serves each built artifact under `/napplets.dev/` and generates
+`/napplets.dev.json`. Production emits only the single `index.html` artifact
+under `apps/shell/dist/napplets/`, never the sidecar, and generates version-2
+`napplets.json` entries keyed by the artifact SHA-256 and manifest metadata.
+Built-ins use explicit local/trusted provenance: the shell validates the
+sidecar structure and hash against the artifact and installs through the local
+installer path without fabricating signed events. At startup, built-ins enter
+the same package store, capability bridge, sandbox, and window manager as
 external Napplets. See the [authoring spec](napplets/AUTHORING-SPEC.md) and
 [loading architecture](napplets/LOADING-ARCHITECTURE.md).
 
@@ -148,4 +164,10 @@ Exact versions live in `PLATFORM_COMPATIBILITY`, workspace manifests, and `pnpm-
 
 The supported contract is profile `platform-nap-v1`: `@napplet/nap` and
 `@napplet/core` 0.31.1, Kehto runtime 0.22.0, and Kehto shell/services 0.20.0.
-Application guidance lives in [`packages/platform-contract/README.md`](packages/platform-contract/README.md).
+Manifest tooling is pinned to `@napplet/vite-plugin` 0.19.0 with isolated
+conformance tooling `@napplet/conformance` 0.32.0 / `@napplet/conformance-cli`
+0.7.8. The conformance CLI validates build/runtime conformance but cannot
+resolve a signed manifest event from a local sidecar alone, so manifest
+structure and hash checks are covered by the manifest package and build
+validation tests. Application guidance lives in
+[`packages/platform-contract/README.md`](packages/platform-contract/README.md).

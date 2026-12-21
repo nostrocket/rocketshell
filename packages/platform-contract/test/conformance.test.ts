@@ -21,10 +21,11 @@ describe("platform NAP conformance", () => {
     for (const envelope of envelopes) shell.handle(envelope);
     const manifestEvent = {
       kind: 35129,
+      content: "Conformance fixture Napplet.",
       tags: [
         ["d", "conformance-fixture"],
-        ["path", "/index.html", "11".repeat(32)],
-        ...PLATFORM_REQUIRED_DOMAINS.map((domain) => ["requires", domain])
+        ["x", "11".repeat(32)],
+        ...PLATFORM_REQUIRED_DOMAINS.map((domain) => ["R", domain])
       ]
     };
     const run = runConformance(makeContext({

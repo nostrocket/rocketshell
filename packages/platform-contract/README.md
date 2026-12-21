@@ -4,16 +4,24 @@ Application Napplets depend on `@project/platform-nap-contract` and public NAP A
 
 Startup:
 
-```ts
-import { assertPlatformProfile } from "@project/platform-nap-contract";
+Runtime injects `window.napplet` before application code runs; NAP-SHELL is
+optional and is not a prerequisite for manifest or domain discovery. Do not
+require a shell readiness handshake before using injected domains.
 
-await window.napplet.shell.ready();
-assertPlatformProfile(window.napplet.shell);
+```ts
+import { assertPlatformProfile, type CapabilitySource } from "@project/platform-nap-contract";
+
+const injected: CapabilitySource = {
+  supports: (domain) => domain in (window.napplet ?? {}),
+};
+assertPlatformProfile(injected);
 ```
 
 Rules:
 
-- Declare every used domain in signed NIP-5D `requires` tags and manifest content.
+- Declare every required domain in signed NIP-5D `R` tags and optional domains in
+  `O` tags. Tags are routing hints, not capability grants; the shell exposes only
+  domains it actually wires.
 - Feature-detect optional domains with `shell.supports()`.
 - Use `outbox` for normal Nostr reads and unsigned-template publication.
 - Use `relay` only when relay-local behavior matters.

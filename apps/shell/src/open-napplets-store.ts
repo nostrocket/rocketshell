@@ -1,18 +1,19 @@
 import type { WindowLaunchDescriptor } from "@platform/napplet-gateway";
 
-const WINDOW_SESSION_KEY = "shell.window-session.v2";
-const LEGACY_OPEN_NAPPLETS_KEY = "shell.open-napplets";
+const WINDOW_SESSION_KEY = "shell.window-session.v3";
+const RETIRED_WINDOW_SESSION_KEYS = ["shell.window-session.v2", "shell.open-napplets"] as const;
 
 export interface PersistedWindow {
   readonly windowId: string;
-  readonly dTag?: string;
+  /** Opaque catalog identifier of the verified installation. Never a bare d tag. */
+  readonly catalogId: string;
   readonly launch: WindowLaunchDescriptor;
   readonly hidden: boolean;
   readonly replacesWindowId?: string;
 }
 
 export interface WindowSession {
-  readonly version: 2;
+  readonly version: 3;
   readonly windows: readonly PersistedWindow[];
   readonly focusedWindowId?: string;
 }
@@ -22,12 +23,13 @@ export interface WindowSessionStore {
   set(session: WindowSession): void;
 }
 
-const emptySession = (): WindowSession => ({ version: 2, windows: [] });
+const emptySession = (): WindowSession => ({ version: 3, windows: [] });
 
 const validLaunch = (value: unknown): value is WindowLaunchDescriptor => {
   if (!value || typeof value !== "object") return false;
   const launch = value as Record<string, unknown>;
   return launch.type === "direct" && typeof launch.coordinate === "string" && launch.coordinate.length > 0 ||
+    launch.type === "installed" && typeof launch.catalogId === "string" && launch.catalogId.length > 0 ||
     launch.type === "intent" && typeof launch.sender === "string" && launch.sender.length > 0 &&
       typeof launch.convention === "string" && launch.convention.length > 0;
 };
@@ -35,13 +37,15 @@ const validLaunch = (value: unknown): value is WindowLaunchDescriptor => {
 const parseSession = (value: unknown): WindowSession | undefined => {
   if (!value || typeof value !== "object") return undefined;
   const session = value as Record<string, unknown>;
-  if (session.version !== 2 || !Array.isArray(session.windows)) return undefined;
+  if (session.version !== 3 || !Array.isArray(session.windows)) return undefined;
   const windows = session.windows.flatMap((value): PersistedWindow[] => {
     if (!value || typeof value !== "object") return [];
     const item = value as Record<string, unknown>;
-    if (typeof item.windowId !== "string" || !item.windowId || typeof item.dTag !== "string" || !item.dTag || !validLaunch(item.launch)) return [];
+    if (typeof item.windowId !== "string" || !item.windowId
+      || typeof item.catalogId !== "string" || !item.catalogId
+      || !validLaunch(item.launch)) return [];
     return [{
-      windowId: item.windowId, dTag: item.dTag, launch: item.launch,
+      windowId: item.windowId, catalogId: item.catalogId, launch: item.launch,
       hidden: item.hidden === true,
       ...(typeof item.replacesWindowId === "string" && item.replacesWindowId ? { replacesWindowId: item.replacesWindowId } : {})
     }];
@@ -50,38 +54,20 @@ const parseSession = (value: unknown): WindowSession | undefined => {
   const normalizedWindows = windows.map(({ replacesWindowId, ...window }) =>
     replacesWindowId && hiddenWindowIds.has(replacesWindowId) ? { ...window, replacesWindowId } : window);
   return {
-    version: 2, windows: normalizedWindows,
+    version: 3, windows: normalizedWindows,
     ...(typeof session.focusedWindowId === "string" && session.focusedWindowId ? { focusedWindowId: session.focusedWindowId } : {})
   };
-};
-
-const migrateLegacy = (storage: Storage): WindowSession => {
-  try {
-    const value: unknown = JSON.parse(storage.getItem(LEGACY_OPEN_NAPPLETS_KEY) ?? "[]");
-    if (!Array.isArray(value)) return emptySession();
-    const windows = value.flatMap((entry, index): PersistedWindow[] => {
-      const coordinate = typeof entry === "string" ? entry : entry && typeof entry === "object" ? (entry as Record<string, unknown>).coordinate : undefined;
-      const dTag = entry && typeof entry === "object" ? (entry as Record<string, unknown>).dTag : undefined;
-      if (typeof coordinate !== "string" || !coordinate) return [];
-      return [{
-        windowId: `legacy-${index}`,
-        ...(typeof dTag === "string" && dTag ? { dTag } : {}),
-        launch: { type: "direct", coordinate }, hidden: false
-      }];
-    });
-    return { version: 2, windows };
-  } catch (error) {
-    console.warn("Unable to migrate saved Napplet windows", error);
-    return emptySession();
-  }
 };
 
 export const createWindowSessionStore = (storage: Storage): WindowSessionStore => ({
   get() {
     try {
+      // Version 2 entries and the older open-napplets list keyed windows by bare
+      // d tags, which cannot identify a publisher or manifest kind. Discard them
+      // instead of guessing a catalog identity.
       const stored = storage.getItem(WINDOW_SESSION_KEY);
       if (stored !== null) return parseSession(JSON.parse(stored)) ?? emptySession();
-      return migrateLegacy(storage);
+      return emptySession();
     } catch (error) {
       console.warn("Unable to read saved Napplet window session", error);
       return emptySession();
@@ -90,7 +76,7 @@ export const createWindowSessionStore = (storage: Storage): WindowSessionStore =
   set(session) {
     try {
       storage.setItem(WINDOW_SESSION_KEY, JSON.stringify(session));
-      storage.removeItem(LEGACY_OPEN_NAPPLETS_KEY);
+      for (const retired of RETIRED_WINDOW_SESSION_KEYS) storage.removeItem(retired);
     } catch (error) {
       console.warn("Unable to save Napplet window session", error);
     }

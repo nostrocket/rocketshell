@@ -11,7 +11,7 @@ export const PLATFORM_COMPATIBILITY = {
   },
   nostrTools: "2.24.0",
   rxjs: "7.8.2",
-  tooling: { conformance: "0.16.1", conformanceCli: "0.2.18" }
+  tooling: { conformance: "0.32.0", conformanceCli: "0.7.8", vitePlugin: "0.19.0" }
 } as const;
 
 export type PlatformCompatibility = typeof PLATFORM_COMPATIBILITY;

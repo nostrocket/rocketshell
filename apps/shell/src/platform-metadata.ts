@@ -9,7 +9,7 @@ export interface PlatformMetadataRecord {
   readonly compatibility: PlatformCompatibility;
   readonly schemaVersions: {
     readonly metadata: 1;
-    readonly packages: 1;
+    readonly packages: 2;
     readonly privateAccounts: 1;
   };
 }
@@ -46,7 +46,7 @@ export class PlatformMetadataStore {
     const record: PlatformMetadataRecord = {
       profile: PLATFORM_COMPATIBILITY.profile,
       compatibility: PLATFORM_COMPATIBILITY,
-      schemaVersions: { metadata: 1, packages: 1, privateAccounts: 1 }
+      schemaVersions: { metadata: 1, packages: 2, privateAccounts: 1 }
     };
     const transaction = this.database.transaction(RECORDS, "readwrite");
     transaction.objectStore(RECORDS).put(record, COMPATIBILITY);

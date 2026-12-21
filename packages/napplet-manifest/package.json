@@ -1,0 +1,16 @@
+{
+  "name": "@platform/napplet-manifest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "nostr-tools": "2.24.0"
+  }
+}

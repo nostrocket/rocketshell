@@ -475,23 +475,25 @@ void bootstrap().then(async (platform) => {
 
   const openCoordinate = async (
     requestedCoordinate?: string,
-    installedDTag?: string,
+    installedCatalogId?: string,
     deferLayout = false
   ): Promise<string | undefined> => {
     if (!input || !button) return;
     const coordinate = (requestedCoordinate ?? input.value).trim();
-    if (!coordinate) return;
+    if (!coordinate && !installedCatalogId) return;
     button.disabled = true;
     button.textContent = "Opening…";
     input.setAttribute("aria-invalid", "false");
-    setLoaderStatus(installedDTag ? "Opening verified package…" : "Resolving signed manifest and verifying package…", "busy");
+    setLoaderStatus(installedCatalogId ? "Opening verified package…" : "Resolving signed manifest and verifying package…", "busy");
     animateLoading();
     try {
-      const opened = installedDTag
-        ? await platform.openInstalled(installedDTag, { deferLayout })
+      const opened = installedCatalogId
+        ? await platform.openInstalled(installedCatalogId, { deferLayout })
         : await platform.installAndOpen(coordinate);
-      platform.windows.setLaunchDescriptor(opened.windowId, { type: "direct", coordinate });
-      if (!requestedCoordinate || input.value.trim() === coordinate) input.value = "";
+      platform.windows.setLaunchDescriptor(opened.windowId, installedCatalogId
+        ? { type: "installed", catalogId: opened.catalogId }
+        : { type: "direct", coordinate });
+      if (coordinate && (!requestedCoordinate || input.value.trim() === coordinate)) input.value = "";
       setLoaderStatus(`Opened ${opened.title}.`, "success");
       settleLoading("success");
       setTimeout(() => closeMenus(), 500);
@@ -507,16 +509,16 @@ void bootstrap().then(async (platform) => {
   };
 
   const openMenuLauncher = async (
-    launcher: { readonly coordinate: string; readonly dTag: string; readonly title: string },
+    launcher: { readonly catalogId: string; readonly coordinate?: string; readonly dTag?: string; readonly title: string },
     fullscreenWhenCreated = false
   ): Promise<void> => {
-    const existing = activateOpenWindow(platform.windows, widgetGrid, launcher.dTag);
+    const existing = activateOpenWindow(platform.windows, widgetGrid, launcher.catalogId);
     if (existing) {
       const title = existing.element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || launcher.title;
       setLoaderStatus(`Focused ${title}.`, "success");
       return;
     }
-    const windowId = await openCoordinate(launcher.coordinate, launcher.dTag, fullscreenWhenCreated);
+    const windowId = await openCoordinate(launcher.coordinate, launcher.catalogId, fullscreenWhenCreated);
     if (!fullscreenWhenCreated || !windowId) return;
     const managed = platform.windows.findByWindowId(windowId);
     if (!managed) return;
@@ -580,13 +582,13 @@ void bootstrap().then(async (platform) => {
       const replacesWindowId = managed.replacesWindowId;
       const replaced = replacesWindowId ? platform.windows.findByWindowId(replacesWindowId) : undefined;
       return [{
-        windowId, dTag: managed.identity.dTag, launch: managed.launch, hidden: managed.element.hidden,
+        windowId, catalogId: managed.identity.catalogId, launch: managed.launch, hidden: managed.element.hidden,
         ...(replacesWindowId && replaced?.element.hidden ? { replacesWindowId } : {})
       }];
     });
     const focusedWindowId = platform.windows.focusedWindowId;
     return {
-      version: 2, windows,
+      version: 3, windows,
       ...(focusedWindowId && windows.some((window) => window.windowId === focusedWindowId) ? { focusedWindowId } : {})
     };
   };
@@ -601,15 +603,11 @@ void bootstrap().then(async (platform) => {
   if (status) status.hidden = true;
   void (async () => {
     const restoredIds = new Map<string, string>();
-    const launchers = await platform.dockLaunchers();
     for (const saved of initialSession.windows) {
       try {
         const launch = saved.launch;
-        const dTag = saved.dTag ?? (launch.type === "direct"
-          ? launchers.find((launcher) => launcher.coordinate === launch.coordinate)?.dTag
-          : undefined);
-        if (!dTag) throw new Error("Saved Napplet is no longer installed");
-        const opened = await platform.openInstalled(dTag);
+        if (!saved.catalogId) throw new Error("Saved Napplet is no longer installed");
+        const opened = await platform.openInstalled(saved.catalogId);
         restoredIds.set(saved.windowId, opened.windowId);
         platform.windows.setLaunchDescriptor(opened.windowId, saved.launch);
         const managed = platform.windows.findByWindowId(opened.windowId);
@@ -621,7 +619,7 @@ void bootstrap().then(async (platform) => {
           }, "*");
         }
       } catch (error) {
-        console.error("Unable to restore saved Napplet window", { dTag: saved.dTag, error });
+        console.error("Unable to restore saved Napplet window", { catalogId: saved.catalogId, error });
       }
     }
     for (const saved of initialSession.windows) {

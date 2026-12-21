@@ -1,12 +1,23 @@
-import { artifactResponse } from "./response-builder.js";
+import { verifyArtifactBytes } from "@platform/napplet-manifest";
+import { rawArtifactResponse } from "./response-builder.js";
 import type { PackageStore } from "./types.js";
-import { parseVirtualNappletUrl } from "./virtual-url.js";
+import { isVirtualNappletPath, parseVirtualNappletUrl } from "./virtual-url.js";
+
+const notFound = (): Response => new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
 
 export async function routeNappletRequest(request: Request, scopePath: string, store: PackageStore): Promise<Response | undefined> {
   if (request.method !== "GET") return undefined;
-  const location = parseVirtualNappletUrl(new URL(request.url), scopePath);
-  if (!location) return undefined;
-  const installation = await store.get(location.dTag, location.aggregateHash);
-  const artifact = installation?.artifacts.find((item) => item.path === location.path);
-  return artifact ? artifactResponse(artifact, installation?.namespacePrelude ?? "", new URL("./", request.url).href, installation?.artifacts) : new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  const url = new URL(request.url);
+  if (!isVirtualNappletPath(url, scopePath)) return undefined;
+  const location = parseVirtualNappletUrl(url, scopePath);
+  if (!location) return notFound();
+  const installation = await store.get(location.catalogId, location.artifactHash);
+  if (!installation || installation.artifactHash !== location.artifactHash) return notFound();
+  const artifact = installation.artifact;
+  try {
+    await verifyArtifactBytes(installation.manifest, artifact.bytes);
+  } catch {
+    return notFound();
+  }
+  return rawArtifactResponse(artifact);
 }

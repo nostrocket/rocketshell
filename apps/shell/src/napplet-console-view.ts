@@ -23,7 +23,7 @@ export const createNappletConsoleView = (elements: ConsoleElements, windows: Nap
 
   const titleFor = (windowId: string): string => {
     const managed = windows.findByWindowId(windowId);
-    return managed?.element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || managed?.identity.dTag || "Napplet";
+    return managed?.element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || managed?.identity.dTag || managed?.identity.catalogId || "Napplet";
   };
 
   const renderOutput = (): void => {

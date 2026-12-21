@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { IndexedDbPackageStore, SERVICE_WORKER_PROTOCOL_VERSION, parseVirtualNappletUrl, parseWorkerRequest, routeNappletRequest, type WorkerReply } from "@platform/napplet-gateway/worker";
+import { IndexedDbPackageStore, SERVICE_WORKER_PROTOCOL_VERSION, isVirtualNappletPath, parseWorkerRequest, routeNappletRequest, type WorkerReply } from "@platform/napplet-gateway/worker";
 import { isBuiltInNappletRequest, isRetiredShellCache, isShellNavigationRequest, shellCacheName } from "./service-worker-cache";
 
 declare const __SHELL_BUILD_ID__: string;
@@ -50,7 +50,7 @@ worker.addEventListener("fetch", (event: FetchEvent) => {
   const requestUrl = new URL(event.request.url);
   if (requestUrl.origin !== worker.location.origin) return;
   const scopePath = new URL(worker.registration.scope).pathname;
-  if (parseVirtualNappletUrl(requestUrl, scopePath)) {
+  if (isVirtualNappletPath(requestUrl, scopePath)) {
     event.respondWith(storePromise.then((store) => routeNappletRequest(event.request, scopePath, store)).then((response) => response ?? new Response("Not found", { status: 404 })));
     return;
   }

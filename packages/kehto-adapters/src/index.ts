@@ -1,6 +1,7 @@
 export * from "./capability-profile.js";
 export * from "./identity-providers.js";
 export * from "./manifest-resolver.js";
+export * from "./kehto-identity.js";
 export * from "./relay-pool-like.js";
 export * from "./relay-configuration.js";
 export * from "./service-registration.js";
