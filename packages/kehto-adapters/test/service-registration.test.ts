@@ -4,7 +4,7 @@ import { freshAdapters } from "./fresh.js";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
 import { getSeenRelays } from "applesauce-core/helpers";
 import type { StreamingOutboxRouter } from "@kehto/services";
-import { EMPTY } from "rxjs";
+import { EMPTY, delay, of } from "rxjs";
 
 describe("core service lifecycle", () => {
   it("bounds oversized NIP-65 relay categories", async () => {
@@ -86,6 +86,114 @@ describe("core service lifecycle", () => {
       ephemeral: false
     })).toEqual({ read: [], write: [] });
     engine.shutdownNostrServices();
+  });
+  it("routes ephemeral outbox queries through the write tier without NIP-65 discovery", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const pubkey = await engine.accounts.connectEphemeral();
+    const request = vi.spyOn(engine.relayPool, "request");
+    const queried: string[][] = [];
+    vi.spyOn(engine.relayPool, "req").mockImplementation((relays) => {
+      const urls = (Array.isArray(relays) ? relays : []).map(String);
+      queried.push(urls);
+      return of(...urls.map((from) => ({ type: "EOSE", from }) as never)).pipe(delay(0));
+    });
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: ["wss://read.example/"],
+      directWriteRelays: ["wss://write.example/"]
+    });
+    const send = vi.fn();
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.query",
+      id: "query-1",
+      filters: [{ kinds: [1], authors: [pubkey] }]
+    } as never, send);
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 1_500 });
+
+    expect(send).toHaveBeenCalledWith({ type: "outbox.query.result", id: "query-1", events: [] });
+    expect(request).not.toHaveBeenCalled();
+    expect(queried).toEqual([["wss://write.example/"]]);
+    registration.close(); engine.shutdownNostrServices();
+  });
+  it("labels ephemeral outbox relay plans as shell fallback", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const pubkey = await engine.accounts.connectEphemeral();
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: ["wss://read.example/"],
+      directWriteRelays: ["wss://write.example/"]
+    });
+    const send = vi.fn();
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.resolveRelays", id: "read-plan", target: { pubkey, direction: "read" }
+    } as never, send);
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.resolveRelays", id: "write-plan", target: { pubkey, direction: "write" }
+    } as never, send);
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { timeout: 1_500 });
+
+    expect(send).toHaveBeenCalledWith({
+      type: "outbox.resolveRelays.result", id: "read-plan",
+      plan: { relays: ["wss://write.example/"], source: "fallback" }
+    });
+    expect(send).toHaveBeenCalledWith({
+      type: "outbox.resolveRelays.result", id: "write-plan",
+      plan: { relays: ["wss://read.example/"], source: "fallback" }
+    });
+    registration.close(); engine.shutdownNostrServices();
+  });
+  it("honors an ephemeral identity's cached NIP-65 relay list", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const pubkey = await engine.accounts.connectEphemeral();
+    const declared = await engine.accounts.sign({
+      kind: 10002, created_at: 2, content: "", tags: [["r", "wss://declared.test/"]]
+    });
+    engine.ingress.admit(declared, "local:test");
+    const request = vi.spyOn(engine.relayPool, "request");
+    const publish = vi.spyOn(engine.relayPool, "publish").mockImplementation(async (relays) => {
+      if (!Array.isArray(relays)) throw new Error("expected fixed relay list");
+      return relays.map((relay: string) => ({ from: relay, ok: true, message: "saved" }));
+    });
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: ["wss://read.example/"],
+      directWriteRelays: ["wss://write.example/"]
+    });
+    const send = vi.fn();
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.resolveRelays", id: "plan", target: { pubkey, direction: "read" }
+    } as never, send);
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.publish", id: "publish-1",
+      event: { kind: 1, created_at: 1, content: "declared", tags: [] }
+    } as never, send);
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { timeout: 1_500 });
+
+    expect(send).toHaveBeenCalledWith({
+      type: "outbox.resolveRelays.result", id: "plan",
+      plan: { relays: ["wss://declared.test/"], source: "nip65" }
+    });
+    expect(publish).toHaveBeenCalledWith(
+      ["wss://declared.test/"], expect.objectContaining({ content: "declared" }),
+      { retries: true, timeout: 4_000 }
+    );
+    expect(request).not.toHaveBeenCalled();
+    registration.close(); engine.shutdownNostrServices();
   });
   it("notifies account-sensitive services for every live window on account change", async () => {
     const handlers = new Map<string, ServiceHandler>();
