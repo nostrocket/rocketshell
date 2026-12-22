@@ -1,0 +1,51 @@
+{
+  "name": "@platform/nip34-explorer-napplet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "napplet": {
+    "dTag": "nip34-explorer",
+    "title": "NIP-34 Explorer",
+    "description": "Browse NIP-34 git repositories, refs, issues, patches, and pull requests.",
+    "requires": [
+      "outbox"
+    ],
+    "optional": [
+      "identity",
+      "storage",
+      "resource",
+      "theme",
+      "link",
+      "config",
+      "intent"
+    ],
+    "archetypes": [
+      {
+        "slug": "repo",
+        "convention": "napplet:repo/open",
+        "params": [
+          "naddr"
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "verify": "pnpm type-check && pnpm test && pnpm build",
+    "test:conformance": "pnpm build && napplet-conformance ./dist"
+  },
+  "dependencies": {
+    "@napplet/sdk": "0.40.0",
+    "gsap": "3.15.0"
+  },
+  "devDependencies": {
+    "@napplet/conformance-cli": "0.7.8",
+    "@napplet/vite-plugin": "0.19.0",
+    "typescript": "5.9.2",
+    "vite": "7.1.3",
+    "vitest": "3.2.4"
+  }
+}
