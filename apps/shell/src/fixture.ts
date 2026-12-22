@@ -26,10 +26,39 @@ document.querySelector('[data-testid="resource-request"]').addEventListener("cli
 const results = { origin: window.origin, nostr: typeof window.nostr, storageBlocked: false, persistenceSealed: false, hostDomBlocked: false, fetchBlocked: false, websocketBlocked: false, relayQueried: false, resourceFetched: false, resourceObjectUrl: false, resourceRevoked: false, resourceError: "", pubkey: null, intentReceived: false, intentStructured: false, platformProfile: false, optionalAbsent: false, shellReady: false };
 try { localStorage.setItem("x", "x"); } catch { results.storageBlocked = true; }
 const sealed = (probe) => { try { probe(); return false; } catch { return true; } };
+const indexedDbSealed = async () => {
+  let request;
+  try {
+    if (typeof indexedDB === "undefined") return true;
+    request = indexedDB.open("__probe__");
+  } catch { return true; }
+  if (!request) return true;
+  return await new Promise((resolve) => {
+    let settled = false;
+    const done = (value) => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); };
+    const timer = setTimeout(() => done(false), 250);
+    request.onerror = () => done(true);
+    request.onblocked = () => done(true);
+    request.onsuccess = () => { try { request.result.close(); } catch {} done(false); };
+  });
+};
+const cachesSealed = async () => {
+  const attempt = (async () => {
+    try {
+      const cache = await caches.open("__probe__");
+      await cache.delete("__probe__").catch(() => {});
+      return false;
+    } catch { return true; }
+  })();
+  return await Promise.race([
+    attempt,
+    new Promise((resolve) => setTimeout(() => resolve(true), 250))
+  ]);
+};
 results.persistenceSealed = sealed(() => { localStorage.getItem("x"); })
   && sealed(() => { sessionStorage.getItem("x"); })
-  && sealed(() => { const request = indexedDB.open("__probe__"); request.onerror = () => {}; })
-  && sealed(() => { void caches.open("__probe__").catch(() => {}); });
+  && await indexedDbSealed()
+  && await cachesSealed();
 try { void window.parent.document.body; } catch { results.hostDomBlocked = true; }
 try { await fetch("https://example.com/"); } catch { results.fetchBlocked = true; }
 try { const socket = new WebSocket("wss://example.com/"); await new Promise((resolve) => { socket.onerror = resolve; setTimeout(resolve, 500); }); if (socket.readyState !== WebSocket.OPEN) results.websocketBlocked = true; socket.close(); } catch { results.websocketBlocked = true; }
