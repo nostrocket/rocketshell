@@ -101,7 +101,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** Wire NIP-5D lifetime checks to the frame: detect second load/navigation and replace/close port, reject nested browsing contexts, close port on teardown, and unregister identity/runtime state on any revocation signal.
 
 ### T-06 — Console capture uses window-level postMessage and patches console
-- **Status:** Resolved. Deleted `packages/napplet-gateway/src/console-prelude.ts`; console capture no longer posts `__rocketshell.console` window messages, and `response-builder.ts` serves artifact bytes with only the NIP-5D wrapper. Tests: gateway "builds injected srcdoc responses from trusted bytes while keeping raw route bytes untouched"; no post-handoff non-hello window messages remain.
+- **Status:** Resolved. Deleted `packages/napplet-gateway/src/console-prelude.ts`; console capture no longer posts `__rocketshell.console` window messages, the dead console-message parser/constant was removed from `apps/shell/src/napplet-console-store.ts`, and `response-builder.ts` serves artifact bytes with only the NIP-5D wrapper. Tests: gateway "builds injected srcdoc responses from trusted bytes while keeping raw route bytes untouched"; no post-handoff non-hello window messages remain.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NIP-5D Transport line 35 (only window-level message is `napplet.hello`), Identity lines 86–89 (post-handoff window messages are replacement signals), Security line 350 (injection limited to `window.napplet` except capability removal).
