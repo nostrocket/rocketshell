@@ -348,6 +348,7 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
   const uploads = registerUploadService(shell.runtime, {
     blossomServers: [...initial.backupBlossomServers],
     signEvent: (template) => accounts.sign(template),
+    getSigningPubkey: () => accounts.publicKey || undefined,
     maxBytes: MAX_MEDIA_BYTES,
     allowanceStore: uploadAllowances,
     scopeKey: (windowId) => {

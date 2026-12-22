@@ -72,6 +72,8 @@ export interface UploadAllowanceStore {
 export interface UploadHostOptions {
   readonly blossomServers: readonly string[];
   readonly signEvent: (template: EventTemplate) => Promise<NostrEvent>;
+  /** Active signing identity; required by the runtime plan/authorize upload path. */
+  readonly getSigningPubkey?: () => string | undefined | Promise<string | undefined>;
   readonly fetch?: typeof fetch;
   readonly maxBytes?: number;
   readonly policy?: UploadPolicy;
@@ -395,9 +397,11 @@ export function registerUploadService(runtime: Runtime, options: UploadHostOptio
         if (size > policy.maxBytes) throw new Error("file too large");
         const innerPlan = await inner.planUpload?.({ ...request, rail }, ctx);
         if (!innerPlan) throw new Error("upload failed");
+        const signingPubkey = await options.getSigningPubkey?.();
         return {
           ...innerPlan,
           rail,
+          ...(signingPubkey ? { signingPubkey } : {}),
           execute: async (signal) => {
             if (signal.aborted) {
               return { ok: false, uploadId: ctx.uploadId, status: "cancelled", rail, error: "user cancelled" };

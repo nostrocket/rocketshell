@@ -371,6 +371,53 @@ describe("upload service policy", () => {
     expect(signEvent).toHaveBeenCalledTimes(3);
   });
 
+  it("attaches the signing pubkey to runtime-authorized upload plans", async () => {
+    const { fetchMock } = blossomFetch();
+    const consent = vi.fn(async () => "allow" as const);
+    const registered: ServiceHandler[] = [];
+    const runtime = {
+      registerService: (_name: string, value: ServiceHandler) => { registered.push(value); },
+      authorizeOperation: async (
+        _windowId: string,
+        _operation: string,
+        _scopes: unknown,
+        execute: (signal: AbortSignal) => Promise<unknown>
+      ) => ({ status: "executed", value: await execute(new AbortController().signal) })
+    } as unknown as Runtime;
+    registerUploadService(runtime, {
+      blossomServers: ["https://blossom.example"],
+      fetch: fetchMock as typeof fetch,
+      signEvent: defaultSignEvent,
+      getSigningPubkey: () => "aa".repeat(32),
+      policy: { mimeTypes: ["text/plain"] },
+      requestConsent: consent
+    });
+    const handler = registered[registered.length - 1]!;
+    handler.onRegistered?.(runtime as never);
+    const { result } = await sendUpload(handler, {
+      data: new Blob(["hello"]), mimeType: "text/plain", rail: "blossom"
+    });
+    expect(consent).toHaveBeenCalledOnce();
+    expect(result.result).toMatchObject({ ok: true, status: "complete", rail: "blossom" });
+    handler.onUnregistered?.();
+
+    const signedOutConsent = vi.fn(async () => "allow" as const);
+    const signedOut = setup({
+      blossomServers: ["https://blossom.example"],
+      fetch: fetchMock as typeof fetch,
+      policy: { mimeTypes: ["text/plain"] },
+      requestConsent: signedOutConsent
+    });
+    const signedOutHandler = signedOut.handler();
+    signedOutHandler.onRegistered?.(runtime as never);
+    const denied = await sendUpload(signedOutHandler, {
+      data: new Blob(["hello"]), mimeType: "text/plain", rail: "blossom"
+    });
+    expect(denied.result.error).toBe("upload signing identity unavailable");
+    expect(signedOutConsent).not.toHaveBeenCalled();
+    signedOutHandler.onUnregistered?.();
+  });
+
   it("persists upload allowances and tolerates unavailable or malformed storage", () => {
     const values = new Map<string, string>();
     const storage = {
