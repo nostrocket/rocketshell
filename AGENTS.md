@@ -45,9 +45,10 @@ pnpm build
   napplet's package metadata, generated sidecar, source domain declarations, and
   artifact hash, then runs official conformance with an ephemeral signed NIP-5D
   kind-35129 manifest event and requires every manifest check to pass.
-- `.github/workflows/ci.yml` runs the verification recipe on pull requests and
-  pushes to `main`. Do not bypass the manifest-enabled conformance gate in release
-  verification.
+- `.github/workflows/ci.yml` runs the verification recipe on pull requests and is
+  reused by `.github/workflows/pages.yml`, which runs it before packaging or
+  deploying on pushes to `main` and manual dispatches. Do not bypass the
+  manifest-enabled conformance gate in release verification.
 - Record baseline results before editing. If a suite already fails, compare
   failure sets after your change and report pre-existing failures instead of
   broadening scope to fix unrelated tests.
