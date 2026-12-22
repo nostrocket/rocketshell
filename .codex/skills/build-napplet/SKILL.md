@@ -297,22 +297,33 @@ percent encoding, repeated decoded name, or query plus explicit payload throws
 synchronously; use a queryless topic plus explicit payload for structured or
 non-text data.
 
-NAP-INTENT dispatches through `invoke(request)` or
-`open(archetype, payload?, opts?)` against handlers discovered from manifest
-`z`/`i` contracts:
+NAP-INTENT dispatches by convention URI through `intent.invoke(uri, options?)`
+or the `open` sugar (`intent.open('napplet:<archetype>/open', options?)`)
+against handlers discovered from manifest `z`/`i` contracts. Handlers consume
+deliveries with `intent.onDelivery(handler)`, which also buffers deliveries
+until a handler is registered:
 
 ```ts
 import { intent } from '@napplet/sdk';
 
-const result = await intent.open(
-  'profile',
-  { pubkey: 'abc123' },
-  { convention: 'napplet:profile/open', behavior: { newWindow: true } },
-);
-if (!result.handled) showIntentError(result.error);
+const result = await intent.invoke('napplet:profile/open', {
+  payload: { pubkey: 'abc123' },
+  behavior: { reuse: true },
+});
+if (!result.ok) showIntentError(result.error);
+
+const subscription = intent.onDelivery((delivery) => {
+  if (!isValidProfileOpenPayload(delivery.payload)) return;
+  openProfile(delivery.payload);
+});
+subscription.close();
 ```
 
-Results contain required `ok`, `archetype`, `action`, and `handled` fields.
+The convention URI is authoritative: the binding derives `archetype`, `action`,
+`convention`, and query-derived `payload` before sending. Results contain
+`ok` plus `archetype`, `action`, `convention`, and `handler` when `ok` is true,
+or `error` when `ok` is false. Deliveries carry `sender`, `archetype`,
+`action`, `convention`, and optional `payload`.
 Archetype routing and optional convention-based payload interpretation are
 orthogonal. Manifest `z` + `i` tags are the only catalog contract source; legacy
 combined `archetype` tags must not substitute for them. Catalog identifiers in
@@ -334,13 +345,15 @@ documents for the normative contract.
 
 ## Step 10 — Domain availability
 
-There is **no** `discoverServices()`/`hasService()` and no generic shell
-capability query. Current packages do not expose `window.napplet.shell`,
-`shell.ready()`, or `shell.supports(...)`. NIP-5D runtimes inject
-`window.napplet` before napplet code runs. Available domains are present as
-properties; unavailable domains are absent. Use `@napplet/sdk` wrappers for
-calls; use direct property checks only to decide whether an optional feature
-should render or fall back after the injected namespace exists.
+Available domains are present as properties on the injected `window.napplet`
+object before napplet code runs; unavailable domains are absent. There is **no**
+`discoverServices()`/`hasService()`. When the shell exposes the optional
+`shell` domain, `shell.supports(domain)` is a synchronous, local presence check
+that works before `shell.init`; `shell.ready()` and `shell.onReady(handler)`
+deliver a descriptive environment snapshot (`capabilities.domains`,
+`services`) and must never gate other domain calls. Use `@napplet/sdk` wrappers
+for calls; use direct property checks or `shell.supports` only to decide
+whether an optional feature should render or fall back.
 
 ```ts
 if (window.napplet?.resource) {
