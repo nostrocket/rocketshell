@@ -27,6 +27,7 @@ Run from the repository root:
 ```sh
 CI=true pnpm install --frozen-lockfile
 pnpm exec playwright install chromium firefox webkit
+node scripts/install-conformance-browser.mjs
 pnpm check
 pnpm test
 pnpm test:conformance
@@ -40,6 +41,13 @@ pnpm build
   missing binaries are an environment setup issue, not a code failure.
 - For a focused unit run:
   `pnpm exec vitest run <path/to/test.ts>`.
+- `test:conformance` runs `scripts/manifest-conformance.mjs`, which verifies each
+  napplet's package metadata, generated sidecar, source domain declarations, and
+  artifact hash, then runs official conformance with an ephemeral signed NIP-5D
+  kind-35129 manifest event and requires every manifest check to pass.
+- `.github/workflows/ci.yml` runs the verification recipe on pull requests and
+  pushes to `main`. Do not bypass the manifest-enabled conformance gate in release
+  verification.
 - Record baseline results before editing. If a suite already fails, compare
   failure sets after your change and report pre-existing failures instead of
   broadening scope to fix unrelated tests.
@@ -156,6 +164,53 @@ report the baseline separately.
   napplet-owned and keep implementation and tests on that side. If both sides
   must change, separate the changes and preserve dependency direction from
   napplet to public contract, never to shell implementation.
+
+## Upstream specification conformance
+
+- The governing specification is the current living text of NIP-5D and the
+  applicable NAP/NIP documents at `https://github.com/napplet/naps` and
+  `https://github.com/nostr-protocol/nips`. Repository summaries and comments are
+  non-normative; when they disagree with upstream, upstream wins and the local
+  text must be corrected in the same change.
+- Every protocol-facing change MUST cite its governing source: URL, document or
+  PR number, commit SHA, merged/draft status, and the specific requirement being
+  implemented. This covers shell transport/bootstrap, host services, adapters,
+  gateway, manifests, event kinds/tags, capability/policy semantics, wire
+  envelopes, and napplet SDK usage.
+- No ungrounded protocol behavior is allowed: no invented fields, tags, envelope
+  shapes, operation names, permission tokens, wildcard/scheme matching, fallback
+  conventions, or interpretations of public API fields. If upstream has no
+  mechanism, stop implementation and record a standards gap instead of shipping a
+  local extension or compatibility shim.
+- Every exposed shell domain MUST implement the governing spec's full current API
+  surface and wire semantics. A domain is either present and conformant or absent;
+  stubbed, partial, or locally extended domains are prohibited.
+- Shell transport and sandbox behavior MUST match NIP-5D: dedicated MessagePort
+  channel, `napplet.hello` as the only window-level message, port-only NAP
+  traffic, `sandbox="allow-scripts"`, no reachable retained port, and no
+  cross-boundary DOM access. Transport tests MUST exercise the real gateway/iframe
+  path.
+- Napplet manifest `R`/`O` declarations MUST match actual runtime behavior:
+  every directly called domain is declared; every declared domain is used;
+  `requires` is only for domains needed for full core functionality; `optional` is
+  only for feature-detected domains with tested absence behavior. Generated
+  sidecar, package metadata, Vite config, and artifact `x` hash MUST agree.
+- Napplets MUST use only public `@napplet/sdk`, NAP, and platform-contract
+  surfaces, implement specified asynchronous states and error handling, and
+  validate shell-provided/untrusted values at protocol boundaries. They MUST NOT
+  reimplement host, relay, storage, signing, upload, or theme behavior.
+- Protocol-facing changes MUST include a regression or conformance test that fails
+  before the change and passes after it. Fixtures and expected schemas MUST be tied
+  to the installed public package types or the cited upstream revision; copied
+  schemas without a type or test coupling are not sufficient.
+- Pin exact versions of `@napplet/*`, `@kehto/*`, and conformance tooling.
+  Upgrading them requires reviewing changes against the baseline and rerunning
+  manifest-enabled conformance.
+- Known deviations MUST be listed in one checked-in conformance register with the
+  affected spec clause, reason, owner, and removal condition. New deviations are
+  prohibited; weakening or skipping a conformance check requires an entry in that
+  register. Local-only conventions must be listed separately as non-standard and
+  must never be presented as upstream standards.
 
 ## Outbox and relay routing notes
 

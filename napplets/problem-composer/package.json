@@ -26,7 +26,7 @@
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "verify": "pnpm type-check && pnpm test && pnpm build",
-    "test:conformance": "pnpm build && napplet-conformance ./dist"
+    "test:conformance": "pnpm build && node ../../scripts/manifest-conformance.mjs ."
   },
   "dependencies": {
     "@napplet/sdk": "0.40.0",
