@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -22,6 +23,17 @@ export const sourceBuildId = (repositoryRoot: string, nappletBuildId: string): s
 
 export const currentDevBuildId = (repositoryRoot: string): string =>
   sourceBuildId(repositoryRoot, builtInNappletBuildId(repositoryRoot));
+
+export const currentGitCommit = (repositoryRoot: string): string => {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: repositoryRoot,
+      stdio: ["ignore", "pipe", "ignore"]
+    }).toString("utf8").trim();
+  } catch {
+    return "";
+  }
+};
 
 export const devServiceWorker = (
   currentBuildId: () => string,
@@ -228,7 +240,10 @@ export default defineConfig(({ mode }) => {
   };
   return {
     customLogger: quietLogger.logger,
-    define: { __SHELL_BUILD_ID__: JSON.stringify(buildId) },
+    define: {
+      __SHELL_BUILD_ID__: JSON.stringify(buildId),
+      __GIT_COMMIT__: JSON.stringify(currentGitCommit(repositoryRoot))
+    },
     base: mode === "pages" ? "/" : mode === "github" ? "/rocketshell/" : process.env.PLATFORM_BASE ?? "/",
     plugins: [quietLogLevel, devServiceWorker(currentBuildId), testBlossomServer(), testResourceServer(), testLegacyServiceWorker(), builtInNapplets(repositoryRoot)],
     build: {

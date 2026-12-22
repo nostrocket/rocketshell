@@ -12,8 +12,10 @@ import { createSignedEventsView } from "./signed-events-view.js";
 import { createNappletConsoleView } from "./napplet-console-view.js";
 import { cacheBustedShellUrl, resetShellRuntime } from "./hard-reset.js";
 import { connectPreferredAccount } from "./preferred-account.js";
+import { configureCommitLink } from "./commit-link.js";
 
 const status = document.querySelector<HTMLElement>("#status");
+const commitLink = document.querySelector<HTMLAnchorElement>("#commit-link");
 const relayStatus = document.querySelector<HTMLButtonElement>("#relay-status");
 const relayPopover = document.querySelector<HTMLElement>("#relay-popover");
 const relayPopoverList = document.querySelector<HTMLUListElement>("#relay-popover-list");
@@ -69,6 +71,7 @@ const consoleOutput = document.querySelector<HTMLElement>("#napplet-console-outp
 const consoleEmpty = document.querySelector<HTMLElement>("#napplet-console-empty");
 const hardResetTrigger = document.querySelector<HTMLButtonElement>("#hard-reset-trigger");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+configureCommitLink(commitLink);
 const platformLoader = status?.querySelector<HTMLElement>(".platform-loader");
 const platformLoadingTween = platformLoader && !reducedMotion.matches
   ? gsap.to(platformLoader, { rotation: 360, duration: 1.15, ease: "none", repeat: -1, transformOrigin: "center" })

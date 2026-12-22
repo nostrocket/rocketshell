@@ -27,4 +27,12 @@ describe("shell menu bar", () => {
     expect(main).toContain('status.dataset.state = "error"');
     expect(main).toContain("status.title = message");
   });
+
+  it("shows a responsive commit link in the menu tools", () => {
+    const style = readFileSync(resolve(import.meta.dirname, "style.css"), "utf8");
+    const tools = html.slice(html.indexOf('<div class="menu-tools">'));
+    expect(tools).toContain('id="commit-link"');
+    expect(tools).toContain('target="_blank"');
+    expect(style).toMatch(/@media \(max-width: 56rem\)\s*\{\s*\.commit-link\s*\{\s*display:\s*none;/);
+  });
 });
