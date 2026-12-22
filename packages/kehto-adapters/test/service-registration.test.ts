@@ -318,6 +318,25 @@ describe("core service lifecycle", () => {
     expect(followsSend).toHaveBeenCalledWith({ type: "identity.getFollows.result", id: "follows", pubkeys: ["11".repeat(32), "22".repeat(32)] });
     registration.close(); engine.shutdownNostrServices();
   });
+  it("answers identity queries with a stable signer while the active account is unchanged", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const pubkey = await engine.accounts.connectEphemeral();
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: [], directWriteRelays: []
+    });
+    const identity = handlers.get("identity")!;
+    identity.onRegistered?.({} as never);
+    const send = vi.fn();
+    identity.handleMessage("window-1", { type: "identity.getPublicKey", id: "pubkey" } as never, send);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 1_500 });
+    expect(send).toHaveBeenCalledWith({ type: "identity.getPublicKey.result", id: "pubkey", pubkey });
+    registration.close(); engine.shutdownNostrServices();
+  });
   it("plans relay operations through shell tiers and enforces explicit relay hints", async () => {
     const handlers = new Map<string, ServiceHandler>();
     const runtime = {

@@ -1,5 +1,6 @@
 import { gsap } from "gsap";
 import type { ManagedNappletWindow, WindowMotion } from "@platform/napplet-gateway";
+import { clearGsapProps } from "./gsap-props.js";
 
 export interface WindowMotionOptions {
   readonly reducedMotion: MediaQueryList;
@@ -11,7 +12,7 @@ export const WINDOW_CLOSE_DURATION = .22;
 
 const clearOpeningState = (element: HTMLElement): void => {
   delete element.dataset.windowMotion;
-  gsap.set(element, { clearProps: "opacity,visibility,transform,transformOrigin,willChange" });
+  clearGsapProps([element], "opacity,visibility,transform,transformOrigin,willChange");
 };
 
 /**
@@ -50,7 +51,7 @@ export const createWindowMotion = ({ reducedMotion, isRestoring }: WindowMotionO
     gsap.killTweensOf(element);
     delete element.dataset.windowMotion;
     // Interrupted openings can carry a mid-flight transform; measure the layout box instead.
-    if (opening) gsap.set(element, { clearProps: "transform,transformOrigin" });
+    if (opening) clearGsapProps([element], "transform,transformOrigin");
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     element.dataset.windowClosing = "true";

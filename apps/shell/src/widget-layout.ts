@@ -1,4 +1,5 @@
 import { gsap } from "gsap";
+import { clearGsapProps } from "./gsap-props.js";
 
 export type GridProfileName = "mobile" | "tablet" | "laptop" | "wide";
 
@@ -574,9 +575,11 @@ export const createWidgetGrid = (
       scaleY: 1,
       duration: .32,
       ease: "power4.out",
-      clearProps: "transform,transformOrigin",
       overwrite: "auto",
-      onComplete: () => scrollToPage(page)
+      onComplete: () => {
+        clearGsapProps([element], "transform,transformOrigin");
+        scrollToPage(page);
+      }
     });
     return true;
   };
@@ -751,8 +754,8 @@ export const createWidgetGrid = (
       filter: "brightness(1)",
       duration: .16,
       ease: "power3.out",
-      clearProps: "transform,filter",
-      overwrite: "auto"
+      overwrite: "auto",
+      onComplete: () => clearGsapProps(elements, "transform,filter")
     });
   };
 
@@ -764,7 +767,7 @@ export const createWidgetGrid = (
       const target = entries[index]?.[0];
       if (target) updates.set(target, rect);
     }
-    gsap.set(element, { clearProps: "transform" });
+    clearGsapProps([element], "transform");
     if (!commitRects(updates)) return false;
     layoutCustomized = true;
     animateDropConfirmation([...updates.keys()]);
@@ -832,7 +835,7 @@ export const createWidgetGrid = (
       filter: "blur(0px)",
       duration: .28,
       ease: "power4.out",
-      clearProps: "opacity,visibility,transform,filter"
+      onComplete: () => clearGsapProps(targets, "opacity,visibility,transform,filter")
     });
   };
 
@@ -844,8 +847,8 @@ export const createWidgetGrid = (
       filter: "blur(0px)",
       duration: .2,
       ease: "power4.out",
-      clearProps: "opacity,visibility,transform,filter",
-      overwrite: "auto"
+      overwrite: "auto",
+      onComplete: () => clearGsapProps(elements, "opacity,visibility,transform,filter")
     });
   };
 
@@ -880,8 +883,8 @@ export const createWidgetGrid = (
           y: 0,
           duration: .28,
           ease: "power4.out",
-          clearProps: "transform",
-          overwrite: "auto"
+          overwrite: "auto",
+          onComplete: () => clearGsapProps([target], "transform")
         });
       }
     }
@@ -959,8 +962,8 @@ export const createWidgetGrid = (
             y: 0,
             duration: .32,
             ease: "power4.out",
-            clearProps: "transform",
-            overwrite: "auto"
+            overwrite: "auto",
+            onComplete: () => clearGsapProps([element], "transform")
           });
         }
       }
@@ -1211,7 +1214,7 @@ export const createWidgetGrid = (
         scale: 1,
         duration: reducedMotion.matches ? 0 : .2,
         ease: "power4.out",
-        clearProps: "transform"
+        onComplete: () => clearGsapProps([active.element], "transform")
       });
     }
     delete active.element.dataset.dragging;

@@ -643,7 +643,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** After the binding/shell implement NAP-INTENT, migrate these calls to convention URIs and `intent.onDelivery`.
 
 ### N-02 — Fixture and browser tests encode legacy transport/API assumptions
-- **Status:** Resolved. Fixture and browser tests migrated to NIP-5D port transport and canonical APIs (`apps/shell/src/fixture.ts`, `tests/browser/shell.spec.ts`). Known stale assertions predating UI/base-path changes (for example `#status` "Platform ready" and older dock labels) are left unchanged per repository rules and reported separately from migrated coverage.
+- **Status:** Resolved. Fixture and browser tests migrated to NIP-5D port transport, canonical APIs, and current shell UI behavior (`apps/shell/src/fixture.ts`, `tests/browser/shell.spec.ts`): readiness checks wait for `#status` to be hidden, dock actions use the current menu buttons or installed-napplet test hook, and preferences assertions use the current relay sections. The former stale baseline assertions were updated.
 - **Severity:** Low
 - **Owner:** Tests / fixture harness
 - **Spec:** NIP-5D Transport/Identity (port handoff, hello bootstrap), NAP-SHELL, NAP-INTENT, NAP-INC, NAP-RESOURCE.

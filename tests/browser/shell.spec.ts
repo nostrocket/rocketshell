@@ -19,6 +19,19 @@ const launcherCatalogIds = async (page: Page): Promise<Record<string, string>> =
   Object.fromEntries((await window.__platformTest?.dockLaunchers() ?? []).flatMap((launcher) =>
     launcher.dTag ? [[launcher.dTag, launcher.catalogId]] : [])));
 
+const openInstalledLauncher = (page: Page, dTag: string): Promise<unknown> => page.evaluate(async (target) => {
+  const platform = window.__platformTest as unknown as {
+    dockLaunchers(): Promise<readonly { catalogId: string; dTag?: string }[]>;
+    openInstalled(catalogId: string): Promise<{ windowId: string }>;
+    windows: { setLaunchDescriptor(windowId: string, launch: { type: "installed"; catalogId: string }): void };
+  };
+  const launcher = (await platform.dockLaunchers()).find((candidate) => candidate.dTag === target);
+  if (!launcher) throw new Error(`Napplet ${target} is not installed`);
+  const opened = await platform.openInstalled(launcher.catalogId);
+  platform.windows.setLaunchDescriptor(opened.windowId, { type: "installed", catalogId: launcher.catalogId });
+  return opened;
+}, dTag);
+
 const sessionWindowCatalogIds = (page: Page): Promise<(string | undefined)[] | undefined> => page.evaluate(() => {
   const session = JSON.parse(localStorage.getItem("shell.window-session.v3") ?? "null");
   return session?.windows?.map((window: { catalogId?: string }) => window.catalogId);
@@ -52,7 +65,7 @@ test("starts under repository subpath and gains service-worker control", async (
 test("replaces persisted stale built-in bytes without clearing browser data", async ({ page }) => {
   await page.goto("./");
   await expect(page.locator("#status")).toBeHidden();
-  await page.getByRole("button", { name: "Open View Problem" }).click();
+  await openInstalledLauncher(page, "view-problem");
   const iframe = page.locator('iframe[title="view-problem"]');
   await expect(iframe).toBeVisible();
   const current = virtualUrlIdentity(await iframe.getAttribute("data-virtual-url"));
@@ -151,14 +164,14 @@ test("replaces persisted stale built-in bytes without clearing browser data", as
 
 test("build contains no root-relative project asset URLs", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   const urls = await page.locator("script[src],link[href]").evaluateAll((elements) => elements.map((element) => element.getAttribute("src") ?? element.getAttribute("href")));
   expect(urls.filter(Boolean).every((url) => url!.startsWith("/rocketshell/") || url!.startsWith("./"))).toBe(true);
 });
 
 test("isolates package, public event, and private account persistence", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   const names = await page.evaluate(async () => (await indexedDB.databases()).map((database) => database.name));
   expect(names).toEqual(expect.arrayContaining(["napplet-packages", "platform-events", "platform-private", "platform-metadata"]));
   expect(new Set(names).size).toBe(names.length);
@@ -352,12 +365,12 @@ test("settles intent result before caller navigation unmounts it", async ({ page
 
 test("restores intent-created problem window with its tree caller", async ({ page }) => {
   await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
   const ids = await launcherCatalogIds(page);
-  await expect(page.locator("#status")).toHaveText("Platform ready");
-  await page.getByRole("button", { name: "Open Navigate Problem Tree" }).click();
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
   const tree = page.frameLocator('iframe[title="navigate-problem-tree"]');
   await expect(tree.locator("#app")).toBeVisible();
-
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"]]);
   const result = await tree.locator("html").evaluate(async () => window.napplet.intent.invoke(
     "napplet:note/open",
     { payload: { target: { type: "event", id: "0".repeat(64) } }, behavior: { focus: true, reuse: true } }
@@ -389,8 +402,8 @@ test("keeps problem-tree geometry stable while reusing the visible viewer", asyn
   await page.goto("./");
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
-  await expect(page.getByRole("button", { name: "Open Navigate Problem Tree" })).toBeVisible();
-  await page.getByRole("button", { name: "Open Navigate Problem Tree" }).click();
+  await expect(page.getByRole("button", { name: "Problem Tracker" })).toBeVisible();
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
   const tree = page.frameLocator('iframe[title="navigate-problem-tree"]');
   await expect(tree.getByRole("button", { name: /Bitcoin is not fixing/ })).toBeVisible();
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"]]);
@@ -532,7 +545,7 @@ test("reuses merit composer beside problem viewer across refresh", async ({ page
 
 test("never exposes an empty white Napplet frame during startup", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await page.evaluate(() => {
     const samples: Array<{ title: string; visible: boolean; content: string }> = [];
     const windows = document.querySelector("#windows");
@@ -595,7 +608,7 @@ test("renders Problem View before identity initialization settles", async ({ pag
     } as typeof MessagePort.prototype.postMessage;
   });
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.frameLocator('iframe[title="platform-fixture"]').locator("#fixture-status")).toHaveText("ready");
 
   const opening = page.evaluate(async () => {
@@ -707,7 +720,7 @@ test("invalidates in-flight signing and pushes an account switch", async ({ page
 
 test("rejects shell messages from an unregistered source window", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   const receivedInit = await page.evaluate(async () => {
     const probe = document.createElement("iframe");
     probe.setAttribute("sandbox", "allow-scripts");
@@ -731,13 +744,13 @@ test("rejects shell messages from an unregistered source window", async ({ page 
 test("reloads shell and verified Napplet while offline", async ({ page, context, browserName }) => {
   test.skip(browserName === "webkit", "Playwright WebKit offline reload is unsupported");
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.frameLocator("iframe").locator("#fixture-status")).toHaveText("ready");
   await page.reload();
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.frameLocator("iframe").locator("#fixture-status")).toHaveText("ready");
 });
 
@@ -758,7 +771,7 @@ test("closing a Napplet removes its window and authenticated session", async ({ 
 
 test("coordinate loader reports malformed input without opening a window", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   const spotlight = page.getByRole("button", { name: "Open Napplet Spotlight" });
   await spotlight.click();
   await expect(spotlight).toHaveAttribute("aria-expanded", "true");
@@ -775,7 +788,7 @@ test("coordinate loader reports malformed input without opening a window", async
 
 test("coordinate loader animates pending work", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await page.evaluate(() => {
     const platform = window.__platformTest as unknown as {
       installAndOpen(coordinate: string): Promise<{ catalogId: string; title: string; windowId: string }>;
@@ -803,25 +816,25 @@ test("coordinate loader animates pending work", async ({ page }) => {
 
 test("refresh restores open installed napplets", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
-  await page.getByRole("button", { name: "Open Problem Composer" }).click();
+  await openInstalledLauncher(page, "problem-composer");
   await expect(page.locator(".napplet-window")).toHaveCount(2);
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
 
   await page.reload();
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.locator(".napplet-window")).toHaveCount(2);
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
 });
 
 test("refresh restores catalog-keyed sessions and discards legacy dock state without relay discovery", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
-  await page.getByRole("button", { name: "Open Problem Composer" }).click();
+  await openInstalledLauncher(page, "problem-composer");
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
   await page.evaluate(() => {
     localStorage.setItem("shell.window-session.v2", JSON.stringify({
@@ -832,7 +845,7 @@ test("refresh restores catalog-keyed sessions and discards legacy dock state wit
   });
 
   await page.reload();
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.locator(".napplet-window")).toHaveCount(2);
   await expect(page.locator('iframe[title="problem-composer"]')).toHaveCount(1);
   await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
@@ -994,7 +1007,7 @@ test("profile icon prefers NIP-07 when extension is available", async ({ page })
 
 test("relay status opens an accessible connected-relays popover", async ({ page }) => {
   await page.goto("./");
-  await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.locator("#status")).toBeHidden();
   const trigger = page.locator("#relay-status");
   await expect(trigger).toHaveAttribute("aria-controls", "relay-popover");
   await trigger.click();
@@ -1030,7 +1043,8 @@ test("preferences panel themes the shell and edits the local relay list", async 
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
   await page.getByRole("tab", { name: "Relays" }).click();
-  await expect(page.getByText("Connect an identity to see and edit this list.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your relays" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Backup relays" })).toBeVisible();
   const backup = page.getByLabel("Add to backup relays");
   await backup.fill("http://insecure.example.com");
   await backup.press("Enter");
@@ -1044,6 +1058,7 @@ test("preferences panel themes the shell and edits the local relay list", async 
 
   // Both the theme and the relay edit are persisted, not just held in memory.
   await page.reload();
+  await expect(page.locator("#status")).toBeHidden();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("#profile-menu-trigger").click();
   await expect(page.locator("#profile-menu-label")).toHaveText("ephemeral");
@@ -1075,13 +1090,15 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
   }, pubkey);
 
   await page.goto("./");
-  await expect(page.getByRole("button", { name: "Open Problem Composer" })).toBeVisible();
+  await expect(page.locator("#status")).toBeHidden();
   await page.evaluate(() => window.__platformTest?.connectExtension());
-  await page.getByRole("button", { name: "Open Problem Composer" }).click();
+  await expect(page.frameLocator('iframe[title="platform-fixture"]').locator("html")).toHaveAttribute("data-identity-latest", pubkey);
+  await openInstalledLauncher(page, "problem-composer");
   const iframe = page.locator('iframe[title="problem-composer"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
   const frame = page.frameLocator('iframe[title="problem-composer"]');
   await expect(frame.getByRole("toolbar", { name: "Markdown formatting" })).toBeVisible();
+  await expect(frame.locator("#status-line")).toHaveText("Ready to publish a root problem.");
   const boldButton = frame.getByRole("button", { name: "Bold" });
   await expect(boldButton).toBeEnabled();
   await expect(boldButton).toHaveCSS("width", "36px");
@@ -1103,6 +1120,8 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
   await expect(frame.locator(".cm-line")).toHaveCount(2);
 
   await frame.locator("#attachment").setInputFiles({ name: "proof.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
+  await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await page.getByRole("button", { name: "Allow once" }).click();
   await expect(frame.locator("#attachment-status")).toContainText("proof.png added to description");
   await expect(frame.locator("#count")).not.toHaveText("0");
 

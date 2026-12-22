@@ -142,11 +142,29 @@ export function registerCoreServices(shell: Pick<ShellBridge, "runtime" | "publi
   const relayService = guardRelayServiceHandler(relayBaseService, nappletRelayPolicy);
   runtime.registerService("relay", relayService);
   const identityProviders = createIdentityProviders(readRelays);
+  // Kehto's identity guard compares options.getSigner() by reference, so return one
+  // stable signer object while the active account is unchanged.
+  const buildIdentitySigner = () => ({
+    getPublicKey: () => accounts.manager.signer.getPublicKey(),
+    getRelays: () => identityProviders.getRelays(accounts.publicKey)
+  });
+  let signerAccount: unknown;
+  let signer: ReturnType<typeof buildIdentitySigner> | null = null;
+  const getIdentitySigner = () => {
+    const active = accounts.manager.active;
+    if (!active) {
+      signerAccount = undefined;
+      signer = null;
+      return null;
+    }
+    if (active !== signerAccount || !signer) {
+      signerAccount = active;
+      signer = buildIdentitySigner();
+    }
+    return signer;
+  };
   runtime.registerService("identity", createIdentityService({
-    getSigner: () => accounts.manager.active ? {
-      getPublicKey: () => accounts.manager.signer.getPublicKey(),
-      getRelays: () => identityProviders.getRelays(accounts.publicKey)
-    } : null,
+    getSigner: getIdentitySigner,
     getProfile: (pubkey) => identityProviders.getProfile(pubkey),
     getFollows: (pubkey) => identityProviders.getFollows(pubkey),
     getList: (type, pubkey) => identityProviders.getList(type, pubkey),
