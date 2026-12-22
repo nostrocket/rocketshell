@@ -28,8 +28,8 @@ property set, so the two palettes never collide in one bundle.
 - Validation stays beside the affected input and in one live status region.
 - GSAP supplies short entrance and disclosure transitions; reduced-motion mode
   removes them.
-- Revise mode applies NAP-THEME to its own container when available and keeps a
-  readable fallback palette otherwise.
+- The router applies NAP-THEME to the document root for both modes when
+  available; each mode keeps a readable fallback palette otherwise.
 
 ## Responsive behavior
 

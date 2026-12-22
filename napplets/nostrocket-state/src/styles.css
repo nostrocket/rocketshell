@@ -9,6 +9,7 @@
   --surface: #fff;
   --line: #d9d8d2;
   --muted: #6c7078;
+  --error: #a23b2a;
 }
 
 * { box-sizing: border-box; }
@@ -89,7 +90,7 @@ details summary::-webkit-details-marker { display: none; }
 .pending li:last-child { border-bottom: 1px solid var(--line); }
 .pending-problem { overflow: hidden; color: var(--muted); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .empty-pending, .pending-error { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 24px 4px; }
-.pending-error { color: #a23b2a; }
+.pending-error { color: var(--error); }
 
 .provenance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: 54px; background: var(--line); border: 1px solid var(--line); }
 .provenance > div { display: grid; gap: 8px; min-width: 0; padding: 18px; background: var(--surface); }
@@ -97,7 +98,7 @@ details summary::-webkit-details-marker { display: none; }
 .relay-line { grid-column: 1 / -1; }
 #status { display: block; min-height: 1.5em; margin-top: 14px; color: var(--muted); }
 .error-state h1 { max-width: 12ch; margin: 0; font-size: clamp(2.4rem, 7vw, 5.4rem); line-height: .95; }
-.error-state button { border-color: var(--primary); color: #fff; background: var(--primary); }
+.error-state button { border-color: var(--primary); color: var(--background); background: var(--primary); }
 
 @media (max-width: 760px) {
   .ownership-layout { grid-template-columns: 1fr; padding-top: 36px; }

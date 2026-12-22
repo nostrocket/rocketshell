@@ -5,7 +5,7 @@
   FORM: Split outline/list, user-pinned composition; no seed assignment.
   FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
 */
-import { intent, outbox, type OutboxSubscription, type RelayEventResult } from "@napplet/sdk";
+import { intent, outbox, themeGet, themeOnChanged, type OutboxSubscription, type RelayEventResult, type Subscription, type Theme } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import {
@@ -18,6 +18,7 @@ import {
   hasProblemChildComposer, hasProblemViewer, openAdjacentProblemChildComposer, openProblemViewer
 } from "./problem-child-intent";
 import { mergeProblemEvents } from "./problem-events";
+import { applyThemeToRoot } from "./theme";
 
 const app = (() => {
   const element = document.querySelector<HTMLElement>("#app");
@@ -36,6 +37,7 @@ let childComposerBusy = false;
 let problemViewerBusy = false;
 let problemEvents: RelayEventResult[] = [];
 let problemSubscription: OutboxSubscription | undefined;
+let themeSubscription: Subscription | undefined;
 let loadGeneration = 0;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -358,5 +360,24 @@ async function loadDag(value: string) {
   }
 }
 
+function applyTheme(theme: Theme): void {
+  if (!applyThemeToRoot(document.documentElement, theme)) {
+    console.warn("Shell theme rejected because colors are not six-digit hex values", { theme });
+  }
+}
+
+function subscribeTheme(): void {
+  const runtime = window as Window & { napplet?: { theme?: { get?: unknown; onChanged?: unknown } } };
+  if (typeof runtime.napplet?.theme?.get !== "function") return;
+  themeGet().then(applyTheme).catch((error: unknown) => console.warn("Initial shell theme could not be read", { error }));
+  try {
+    if (typeof runtime.napplet.theme.onChanged === "function") themeSubscription = themeOnChanged(applyTheme);
+  } catch (error) {
+    console.warn("Shell theme subscription failed", { error });
+  }
+}
+
+subscribeTheme();
+addEventListener("pagehide", () => themeSubscription?.close(), { once: true });
 if (ROOT_A_TAG) void loadDag(ROOT_A_TAG);
 else showSetup();

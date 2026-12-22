@@ -28,13 +28,42 @@ export function validateThemeColors(theme: unknown): ThemePalette | undefined {
   return { background, text, primary };
 }
 
+const mix = (color: string, weight: number, other: string): string =>
+  `color-mix(in srgb, ${color} ${weight}%, ${other})`;
+
+/** Applies the shell palette and derived tokens shared by both composer modes. */
 export function applyThemeToTarget(target: ThemeTarget, theme: unknown): boolean {
   const palette = validateThemeColors(theme);
   if (!palette) return false;
-  target.style.setProperty("--bg", palette.background);
-  target.style.setProperty("--fg", palette.text);
-  target.style.setProperty("--accent", palette.primary);
-  target.style.backgroundColor = palette.background;
-  target.style.color = palette.text;
+  const { background, text, primary } = palette;
+  const set = (name: string, value: string): void => { target.style.setProperty(name, value); };
+  const ground = mix(text, 5, background);
+  const surface = mix(background, 96, text);
+  const line = mix(text, 14, "transparent");
+  const muted = mix(text, 62, "transparent");
+  const accentHover = mix(primary, 82, text);
+  const success = mix("#2e9e5b", 68, text);
+  const error = mix("#d64545", 70, text);
+  set("--bg", background);
+  set("--fg", text);
+  set("--accent", primary);
+  set("--accent-hover", accentHover);
+  set("--surface", surface);
+  set("--line", line);
+  set("--muted", muted);
+  set("--error", error);
+  set("--theme-bg", background);
+  set("--theme-fg", text);
+  set("--theme-accent", primary);
+  set("--theme-accent-hover", accentHover);
+  set("--theme-surface", surface);
+  set("--theme-line", line);
+  set("--theme-muted", muted);
+  set("--theme-ground", ground);
+  set("--theme-field", surface);
+  set("--theme-success", success);
+  set("--theme-error", error);
+  target.style.backgroundColor = background;
+  target.style.color = text;
   return true;
 }

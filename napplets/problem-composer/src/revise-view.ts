@@ -3,7 +3,7 @@
   the next complete kind-31971 revision. Mounted by the router when the
   `napplet:composer/problem-edit` convention is delivered.
 */
-import { intent, outbox, themeGet, themeOnChanged, type OutboxSubscription, type RelayEventResult, type Subscription, type Theme } from "@napplet/sdk";
+import { intent, outbox, type OutboxSubscription, type RelayEventResult } from "@napplet/sdk";
 import gsap from "gsap";
 import type { AppContext } from "./context";
 import {
@@ -16,7 +16,6 @@ import { revisionPublishMessage } from "./publish-result";
 import { applyEditorAccessState } from "./editor-access";
 import { bindParentEditor, parentCoordinatesFromEditor, renderParentOptions, renderParentRows } from "./parent-editor";
 import { insertUploadedMedia, mountProblemEditor, type EditorErrorReporter } from "./editor-host";
-import { applyThemeToTarget } from "./theme";
 import type { ProblemMarkdownEditor } from "@platform/napplet-markdown-editor";
 
 const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
@@ -25,7 +24,6 @@ const sameCoordinates = (left: string[], right: string[]) => left.length === rig
 
 export function mountReviseView(container: HTMLElement, ctx: AppContext, problemId: string): () => void {
   let current: EditableProblem | undefined;
-  let themeSubscription: Subscription | undefined;
   let problemSubscription: OutboxSubscription | undefined;
   let problemEvents: RelayEventResult[] = [];
   let loadGeneration = 0;
@@ -308,26 +306,10 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     }
   }
 
-  function applyTheme(theme: Theme): void {
-    if (!applyThemeToTarget(container, theme)) {
-      console.warn("Shell theme rejected because colors are not hex values; fallback palette retained", { theme });
-    }
-  }
-
   async function start(): Promise<void> {
     renderWaiting();
     pubkey = ctx.getPubkey();
-    // Deliver the requested problem immediately; theme init must not delay it.
     void loadProblem(problemId);
-    const runtime = window as Window & { napplet?: { theme?: { get?: unknown; onChanged?: unknown } } };
-    if (typeof runtime.napplet?.theme?.get === "function") {
-      try {
-        applyTheme(await themeGet());
-        if (typeof runtime.napplet.theme.onChanged === "function") themeSubscription = themeOnChanged(applyTheme);
-      } catch (error) {
-        console.warn("Shell theme initialization failed; fallback palette retained", { error });
-      }
-    }
   }
 
   const unsubscribeIdentity = ctx.onIdentityChanged((next) => {
@@ -347,7 +329,6 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     unsubscribeIdentity();
     markdownEditor?.destroy();
     stopProblemSubscription();
-    themeSubscription?.close();
   };
 }
 

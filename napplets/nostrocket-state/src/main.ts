@@ -92,6 +92,7 @@ function applyTheme(theme?: { colors: { background: string; text: string; primar
   root.style.setProperty("--surface", `color-mix(in srgb, ${text} 5%, ${background})`);
   root.style.setProperty("--line", `color-mix(in srgb, ${text} 18%, ${background})`);
   root.style.setProperty("--muted", `color-mix(in srgb, ${text} 62%, ${background})`);
+  root.style.setProperty("--error", `color-mix(in srgb, #d64545 70%, ${text})`);
 }
 
 function renderState(event: NostrEvent, relays: string[], animate = true): void {

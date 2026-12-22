@@ -4,7 +4,7 @@
   FORM: User-pinned problem-detail composition extended from sibling tracker UI.
   FINISH: Operate mode; responsive sandbox controls, visible state, restrained motion.
 */
-import { identity, intent, outbox, resource, type OutboxSubscription, type RelayEventResult, type Subscription } from "@napplet/sdk";
+import { identity, intent, outbox, resource, themeGet, themeOnChanged, type OutboxSubscription, type RelayEventResult, type Subscription, type Theme } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import {
@@ -20,6 +20,7 @@ import { renderMarkdown } from "./markdown";
 import { ingestUniqueResults } from "./incremental";
 import { canRequestMerits, openAdjacentMeritRequest } from "./merit-request-intent";
 import { createDelayedLoadingView } from "./loading";
+import { applyThemeToRoot } from "./theme";
 
 const app = (() => {
   const element = document.querySelector<HTMLElement>("#app");
@@ -37,6 +38,7 @@ let discussionSubscription: OutboxSubscription | undefined;
 let loadGeneration = 0;
 let identitySubscription: { close(): void } | undefined;
 let intentSubscription: Subscription | undefined;
+let themeSubscription: Subscription | undefined;
 let busy = false;
 let meritRequestBusy = false;
 let liveMessage = "";
@@ -757,7 +759,25 @@ async function openProblemRevision(revisionId: string) {
   }
 }
 
+function applyTheme(theme: Theme): void {
+  if (!applyThemeToRoot(document.documentElement, theme)) {
+    console.warn("Shell theme rejected because colors are not six-digit hex values", { theme });
+  }
+}
+
+function subscribeTheme(): void {
+  const runtime = window as Window & { napplet?: { theme?: { get?: unknown; onChanged?: unknown } } };
+  if (typeof runtime.napplet?.theme?.get !== "function") return;
+  themeGet().then(applyTheme).catch((error: unknown) => console.warn("Initial shell theme could not be read", { error }));
+  try {
+    if (typeof runtime.napplet.theme.onChanged === "function") themeSubscription = themeOnChanged(applyTheme);
+  } catch (error) {
+    console.warn("Shell theme subscription failed", { error });
+  }
+}
+
 async function start() {
+  subscribeTheme();
   showSetup();
   try {
     intentSubscription = intent.onDelivery((event) => {
@@ -788,7 +808,7 @@ async function start() {
 addEventListener("beforeunload", () => {
   delayedLoadingProblem.cancel();
   stopProfileShimmers();
-  discussionSubscription?.close(); identitySubscription?.close(); intentSubscription?.close();
+  discussionSubscription?.close(); identitySubscription?.close(); intentSubscription?.close(); themeSubscription?.close();
   if (countdownTimer) clearInterval(countdownTimer);
   avatarHandles.forEach((handle) => handle.revoke());
   avatarRequestVersions.clear();
