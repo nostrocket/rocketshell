@@ -19,6 +19,7 @@ export interface ShellSettingsStore {
 }
 
 export const SHELL_SETTINGS_KEY = "platform:settings:v1";
+export const SHELL_SETTINGS_SEEDED_RELAYS_KEY = "platform:settings:seeded-relays:v1";
 const THEME_PREFERENCES: readonly string[] = ["system", "light", "dark"];
 
 const isThemePreference = (value: unknown): value is ThemePreference => typeof value === "string" && THEME_PREFERENCES.includes(value);
@@ -85,4 +86,38 @@ export function createShellSettingsStore(
     },
     subscribe
   };
+}
+
+/**
+ * Adds newly shipped default relays to settings saved before those relays existed.
+ * Each seed is recorded once so a relay the user later removes stays removed; a stored
+ * empty list is treated as deliberate and left empty.
+ */
+export function seedShellRelays(
+  storage: Pick<Storage, "getItem" | "setItem">,
+  settings: ShellSettingsStore,
+  seeded: readonly string[],
+  seedKey = SHELL_SETTINGS_SEEDED_RELAYS_KEY
+): void {
+  const readApplied = (): string[] => {
+    try {
+      const raw = storage.getItem(seedKey);
+      if (raw === null) return [];
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === "string") : [];
+    } catch { return []; }
+  };
+  const applied = readApplied();
+  const appliedSet = new Set(applied);
+  const pending = [...new Set(seeded)].filter((relay) => !appliedSet.has(relay));
+  if (pending.length === 0) return;
+  const current = settings.get();
+  const merge = (list: readonly string[]): readonly string[] =>
+    list.length === 0 ? list : [...new Set([...list, ...pending])];
+  const backupRelays = merge(current.backupRelays);
+  const lookupRelays = merge(current.lookupRelays);
+  if (backupRelays.length !== current.backupRelays.length || lookupRelays.length !== current.lookupRelays.length) {
+    settings.update({ backupRelays, lookupRelays });
+  }
+  try { storage.setItem(seedKey, JSON.stringify([...appliedSet, ...pending])); } catch { /* ignore */ }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SHELL_SETTINGS_KEY, createShellSettingsStore, type ShellSettings } from "../src/index.js";
+import { SHELL_SETTINGS_KEY, createShellSettingsStore, seedShellRelays, type ShellSettings } from "../src/index.js";
 
 const DEFAULTS: ShellSettings = {
   theme: "system",
@@ -67,5 +67,44 @@ describe("shell settings store", () => {
     expect(store.reset()).toEqual(DEFAULTS);
     expect(storage.getItem(SHELL_SETTINGS_KEY)).toBeNull();
     expect(createShellSettingsStore(storage, DEFAULTS).get()).toEqual(DEFAULTS);
+  });
+
+  it("adds newly seeded relays to settings saved before they existed, once", () => {
+    const storage = memoryStorage();
+    const seeded = "wss://new.example/";
+    const updatedDefaults: ShellSettings = {
+      ...DEFAULTS,
+      backupRelays: [...DEFAULTS.backupRelays, seeded],
+      lookupRelays: [...DEFAULTS.lookupRelays, seeded]
+    };
+    storage.setItem(SHELL_SETTINGS_KEY, JSON.stringify(DEFAULTS));
+    const store = createShellSettingsStore(storage, updatedDefaults);
+    seedShellRelays(storage, store, [seeded]);
+    const migrated = createShellSettingsStore(storage, updatedDefaults).get();
+    expect(migrated.backupRelays).toEqual([...DEFAULTS.backupRelays, seeded]);
+    expect(migrated.lookupRelays).toEqual([...DEFAULTS.lookupRelays, seeded]);
+
+    const reloaded = createShellSettingsStore(storage, updatedDefaults);
+    reloaded.update({ backupRelays: reloaded.get().backupRelays.filter((relay) => relay !== seeded) });
+    seedShellRelays(storage, reloaded, [seeded]);
+    expect(createShellSettingsStore(storage, updatedDefaults).get().backupRelays).toEqual(DEFAULTS.backupRelays);
+  });
+
+  it("preserves stored empty relay lists during seed migration", () => {
+    const storage = memoryStorage();
+    storage.setItem(SHELL_SETTINGS_KEY, JSON.stringify({ backupRelays: [], lookupRelays: [] }));
+    const store = createShellSettingsStore(storage, DEFAULTS);
+    seedShellRelays(storage, store, ["wss://new.example/"]);
+    expect(store.get().backupRelays).toEqual([]);
+    expect(store.get().lookupRelays).toEqual([]);
+  });
+
+  it("records the seed for fresh defaults so a later removal sticks", () => {
+    const storage = memoryStorage();
+    const store = createShellSettingsStore(storage, DEFAULTS);
+    seedShellRelays(storage, store, [DEFAULTS.backupRelays[0]!]);
+    store.update({ backupRelays: [] });
+    seedShellRelays(storage, store, [DEFAULTS.backupRelays[0]!]);
+    expect(store.get().backupRelays).toEqual([]);
   });
 });

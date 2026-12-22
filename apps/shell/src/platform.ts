@@ -1,5 +1,5 @@
 import { createShellBridge, originRegistry, type ShellBridge } from "@kehto/shell";
-import { createHostAuditTrail, createIntentPreferenceStore, createShellSettingsStore, createStorageConfigStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
+import { createHostAuditTrail, createIntentPreferenceStore, createShellSettingsStore, createStorageConfigStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, seedShellRelays, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
 import { createManifestResolver, createPlatformShellAdapter, createRelayConfiguration, registerCoreServices, toKehtoOriginIdentity, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
 import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, type CreateWindowOptions, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
 import { computeCatalogId, verifyManifestEvent } from "@platform/napplet-manifest";
@@ -23,8 +23,11 @@ import { settleServiceWorkerStartup } from "./service-worker-startup.js";
 declare const __SHELL_BUILD_ID__: string;
 
 /** wss://hypergolic.lol is the NOSTROCKET relay (strfry); it serves Nostrocket protocol kinds plus selected standard kinds. */
-const DEFAULT_DISCOVERY_RELAYS = ["wss://purplepag.es", "wss://relay.damus.io", "wss://nos.lol", "wss://hypergolic.lol"] as const;
-const DEFAULT_NETWORK_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://bucket.coracle.social", "wss://hypergolic.lol"] as const;
+const HYPERGOLIC_RELAY = "wss://hypergolic.lol";
+const DEFAULT_DISCOVERY_RELAYS = ["wss://purplepag.es", "wss://relay.damus.io", "wss://nos.lol", HYPERGOLIC_RELAY] as const;
+const DEFAULT_NETWORK_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://bucket.coracle.social", HYPERGOLIC_RELAY] as const;
+/** Relays added after settings may already have been persisted; applied once to old saved lists. */
+const SEEDED_DEFAULT_RELAYS = [HYPERGOLIC_RELAY] as const;
 const DEFAULT_BLOSSOM_SERVERS = ["https://blossom.primal.net"] as const;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 
@@ -99,6 +102,7 @@ export interface BrowserPlatform {
 export async function createBrowserPlatform(container: HTMLElement): Promise<BrowserPlatform> {
   const allowLocalPlaintext = import.meta.env.DEV || location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
   const settings = createShellSettingsStore(localStorage, DEFAULT_SHELL_SETTINGS);
+  seedShellRelays(localStorage, settings, SEEDED_DEFAULT_RELAYS);
   const metadataStore = await PlatformMetadataStore.open();
   const packageStore = await IndexedDbPackageStore.open();
   const persistence = await startNostrPersistence();
