@@ -94,7 +94,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  height: var(--bar-height);
+  min-height: var(--bar-height);
   padding: 0 .65rem;
   border-bottom: 1px solid var(--hover);
   background: var(--bar-bg);
@@ -158,6 +158,20 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+#status[data-state="error"] {
+  display: block;
+  width: auto;
+  max-width: min(50vw, 40rem);
+  height: auto;
+  padding: .25rem .45rem;
+  overflow: visible;
+  color: var(--danger);
+  line-height: 1.25;
+  text-align: left;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .platform-loader {
   position: relative;

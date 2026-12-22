@@ -16,4 +16,15 @@ describe("shell menu bar", () => {
     expect(cluster).toContain('<svg viewBox="0 0 24 24" aria-hidden="true">');
     expect(cluster).toContain(">Problem Tracker</button>");
   });
+
+  it("shows startup errors in full instead of truncating them", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "style.css"), "utf8");
+    const main = readFileSync(resolve(import.meta.dirname, "main.ts"), "utf8");
+    const errorRule = css.match(/#status\[data-state="error"\]\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(errorRule).toContain("white-space: normal");
+    expect(errorRule).toContain("text-overflow: clip");
+    expect(errorRule).toContain("overflow-wrap: anywhere");
+    expect(main).toContain('status.dataset.state = "error"');
+    expect(main).toContain("status.title = message");
+  });
 });

@@ -641,7 +641,14 @@ void bootstrap().then(async (platform) => {
     windowSessions.set(currentSession());
   });
 }).catch((error: unknown) => {
-  if (status) status.textContent = `Startup failed: ${error instanceof Error ? error.message : "unknown error"}`;
+  const message = `Startup failed: ${error instanceof Error ? error.message : "unknown error"}`;
+  platformLoadingTween?.kill();
+  document.removeEventListener("visibilitychange", syncPlatformLoader);
+  if (!status) return;
+  status.textContent = message;
+  status.dataset.state = "error";
+  status.title = message;
+  status.setAttribute("role", "alert");
 });
 
 window.addEventListener("pagehide", () => widgetGrid?.destroy(), { once: true });
