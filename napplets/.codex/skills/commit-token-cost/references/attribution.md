@@ -41,6 +41,11 @@ the pinned schedule: peak is Monday–Friday 01:00–04:00 and 06:00–10:00 UTC
 other hours and weekends are off-peak. Chinese public holidays are not modeled,
 so a holiday weekday inside a peak window is estimated at peak rates.
 
+The script ships with Codex and MiniMax Code sources. Agents running under a
+different harness must add a read-only adapter for that harness's local token
+metadata, with regression tests and updated skill documentation, rather than
+skipping the calculation, inventing usage, or reporting a silent zero.
+
 ## What the estimate establishes
 
 The result establishes how much recorded Codex or MiniMax Code usage falls

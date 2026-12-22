@@ -250,3 +250,13 @@ dollar amount:
 git commit --amend -m 'problem: <subject>' -m 'Cost-USD: $3.22
 Cost-BTC: 7063 sats'
 ```
+
+The bundled script supports Codex JSONL logs and MiniMax Code runtime token
+counters. If you are running under a different agent harness, implement support
+for that harness's local token counters in
+`napplets/.codex/skills/commit-token-cost/scripts/commit_token_cost.py` before
+finalizing commits: follow the skill's privacy rules, add regression tests for
+the discovered log format and failure modes, and document the source in the
+skill. Do not skip the trailer calculation, invent token usage, or emit a silent
+`$0.00`; if the harness logs still cannot supply attributable usage, report the
+blocker instead of finalizing the trailers.

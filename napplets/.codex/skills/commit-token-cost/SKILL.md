@@ -19,7 +19,7 @@ python3 /absolute/path/to/commit-token-cost/scripts/commit_token_cost.py --repo 
 python3 /absolute/path/to/commit-token-cost/scripts/commit_token_cost.py --repo . --commit HEAD --btc-usd 50000
 ```
 
-The script scans both Codex logs (default `~/.codex`, override with `--codex-home`) and the MiniMax Code runtime ledger (default `~/.minimax`, override with `--minimax-home`).
+The script scans both Codex logs (default `~/.codex`, override with `--codex-home`) and the MiniMax Code runtime ledger (default `~/.minimax`, override with `--minimax-home`). If you are using another agent harness, see [Other agent harnesses](#other-agent-harnesses) before calculating.
 3. Use live unauthenticated [Coinbase `BTC-USD` spot price](https://docs.cdp.coinbase.com/coinbase-business/track-apis/prices) by default. Use `--btc-usd` only for reproducible or offline runs.
 4. Report attribution method, usage source diagnostics, uncovered limitations, API pricing sources/dates, and BTC quote source/time with result.
 5. Stop on unknown model pricing, an unavailable BTC quote, or no attributable usage. Never substitute a similar model, stale quote, or invented rate. When no usage can be attributed to the selected commit intervals, the script exits nonzero and reports which sources were scanned and why events were dropped instead of silently emitting `$0.00`.
@@ -40,6 +40,26 @@ For routine calculations, use the script's attribution label and diagnostics wit
 context. Read [attribution details](references/attribution.md) only when asked to
 explain, assess, or interpret commit attribution or its accuracy.
 
+## Other agent harnesses
+
+If you are running under a harness other than Codex or MiniMax Code, implement a
+read-only adapter for that harness's local token usage metadata in
+`scripts/commit_token_cost.py` before calculating trailers. Include:
+
+- workspace and timestamp filtering in the same parent-exclusive,
+  commit-inclusive intervals;
+- model normalization and per-call usage or cumulative-delta handling with
+  reset and deduplication behavior;
+- cached input, cache-write, output, and reasoning-token accounting;
+- regression tests for the discovered log format and failure modes; and
+- documentation of the new source and its attribution limits here and in
+  [attribution.md](references/attribution.md).
+
+Keep pricing pinned to authoritative snapshots and follow the privacy rules
+below. Never invent token counts or model prices, skip the calculation, or emit
+a silent `$0.00`; if the harness logs cannot supply attributable usage, fail
+clearly and report the blocker.
+
 ## Privacy
 
-Read only metadata, timestamps, model names, working directories, and token counters. For MiniMax Code, query only those ledger columns and session workspace paths; never read message content. Never print prompts, responses, tool payloads, credentials, or full session records.
+Read only metadata, timestamps, model names, working directories, and token counters. For MiniMax Code, query only those ledger columns and session workspace paths; never read message content. For other harnesses, read only equivalent metadata and counters, never prompts, responses, tool payloads, or credentials. Never print prompts, responses, tool payloads, credentials, or full session records.

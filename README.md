@@ -24,7 +24,7 @@ scope; both copies must remain aligned.
 | --- | --- | --- |
 | `applesauce` | Build reactive Nostr clients with Applesauce and RxJS. | [repository agent skill](.agents/skills/applesauce/SKILL.md) |
 | `build-napplet` | Implement a designed sandboxed napplet. | [repository scope](.codex/skills/build-napplet/SKILL.md), [napplets scope](napplets/.codex/skills/build-napplet/SKILL.md) |
-| `commit-token-cost` | Estimate Codex or MiniMax Code token cost per commit in USD and sats. | [napplets scope](napplets/.codex/skills/commit-token-cost/SKILL.md) |
+| `commit-token-cost` | Estimate Codex, MiniMax Code, or adapted harness token cost per commit in USD and sats. | [napplets scope](napplets/.codex/skills/commit-token-cost/SKILL.md) |
 | `design-napplet` | Turn a napplet idea into a build specification. | [repository scope](.codex/skills/design-napplet/SKILL.md), [napplets scope](napplets/.codex/skills/design-napplet/SKILL.md) |
 | `make-napplet` | Orchestrate napplet design, build, and verification. | [repository scope](.codex/skills/make-napplet/SKILL.md), [napplets scope](napplets/.codex/skills/make-napplet/SKILL.md) |
 | `nostrocket` | Discover, inspect, claim, and prove contributor DAG work. | [napplets scope](napplets/.codex/skills/nostrocket/SKILL.md) |
