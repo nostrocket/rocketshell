@@ -8,6 +8,7 @@
     "test": "vitest run",
     "test:browser": "playwright test",
     "test:conformance": "pnpm --filter '@platform/*-napplet' test:conformance",
+    "test:formal": "vitest run apps/shell/src/formal-trace-replay.test.ts",
     "dev": "node scripts/dev.mjs"
   },
   "devDependencies": {

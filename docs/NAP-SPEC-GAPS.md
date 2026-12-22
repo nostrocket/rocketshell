@@ -2,6 +2,10 @@
 
 Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this shell's implementation.
 
+## Canonical conformance register
+
+The canonical checked-in deviation, local-convention, formal-model, skipped-check, and licensing record is [CONFORMANCE-REGISTER.md](CONFORMANCE-REGISTER.md). This document remains the historical audit and per-finding evidence log. Current open dispositions are linked there: REG-01 = ST-02, REG-02 = C-02, REG-03 = R-03, REG-04 = M-05, REG-05 = failed-WebRTC-lock model divergence, and REG-06 = SPEC-03. Do not report a status here that conflicts with the register.
+
 ## Audit baseline
 
 | Item | State at audit time |
@@ -54,7 +58,7 @@ Resolution snapshot (post-remediation): dependencies `@kehto/shell` 0.40.0, `@ke
 | Partially resolved (dependency/resolver blocked) | 1 | R-03 (data/blossom/nostr implemented; hashtree resolver missing) |
 | Documented dormant | 1 | M-05 |
 
-Per-finding resolution notes below name implementation, tests, or the exact blocker and proposed upstream change. Platform limitations in R-01/R-02 remain tracked in SPEC-03. Shell policy choices delegated by specs: C-03 topic ceiling 1024 UTF-8 bytes; C-05 INC channel-open limit 10 per 10 s sliding window per subject lifecycle; M-02 trusted-local built-ins behind explicit opt-in and local provenance principal.
+Per-finding resolution notes below name implementation, tests, or the exact blocker and proposed upstream change. The canonical disposition record, including formal-model decisions, trace dispositions, local-only conventions, skipped checks, and MPL-2.0 provenance, is [CONFORMANCE-REGISTER.md](CONFORMANCE-REGISTER.md). Platform limitations in R-01/R-02 remain tracked in SPEC-03. Shell policy choices delegated by specs: C-03 topic ceiling 1024 UTF-8 bytes; C-05 INC channel-open limit 10 per 10 s sliding window per subject lifecycle; M-02 trusted-local built-ins behind explicit opt-in and local provenance principal.
 
 ---
 
@@ -238,7 +242,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** Assign a globally unique identifier per live endpoint (including window/instance id and artifact hash), store the full binding on registration, and use it for routing, sender, peer, and list results instead of the manifest d-tag.
 
 ### C-02 — Overflow close reaches the peer without the required reason
-- **Status:** Blocked (dependency). `@kehto/shell` 0.40.0 closes an overflowing channel locally with reason "buffer overflow" but sends `inc.channel.close` with only `channelId` (`@kehto/shell/dist/index.js:1561,1623`); the NAP-INC wire schema has no `reason` field on that message. `@kehto/runtime` 0.33.0 `handleChannelClose` calls `teardownChannel(state, hooks, channelId)` without a reason (`@kehto/runtime/dist/index.js:2902-2906`), so peers receive `inc.channel.closed` without the required reason. Proposed upstream fix: add optional `reason` to `inc.channel.close`, forward it through `handleChannelClose`, or bind the overflow close reason in runtime before teardown; `teardownChannel` already emits a supplied reason.
+- **Status:** Blocked (dependency); register REG-02. `@kehto/shell` 0.40.0 closes an overflowing channel locally with reason "buffer overflow" but sends `inc.channel.close` with only `channelId` (`@kehto/shell/dist/index.js:1561,1623`); the NAP-INC wire schema has no `reason` field on that message. `@kehto/runtime` 0.33.0 `handleChannelClose` calls `teardownChannel(state, hooks, channelId)` without a reason (`@kehto/runtime/dist/index.js:2902-2906`), so peers receive `inc.channel.closed` without the required reason. Proposed upstream fix: add optional `reason` to `inc.channel.close`, forward it through `handleChannelClose`, or bind the overflow close reason in runtime before teardown; `teardownChannel` already emits a supplied reason.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/runtime` + `@kehto/shell`)
 - **Spec:** NAP-INC lines 346–350: when a limit prevents delivery, the shell MUST close the channel and send `inc.channel.closed` with a reason to both endpoints, and MUST NOT silently drop; teardown/closed notifications must carry a reason when applicable.
@@ -283,7 +287,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** Introduce a persisted, durable instance identity (per verified manifest + artifact/window instance) used for storage scope and restored across reloads; keep the ephemeral window id separate from the storage namespace key.
 
 ### ST-02 — Quota byte accounting double-counts overwritten entries
-- **Status:** Blocked (dependency). `@kehto/runtime` 0.33.0 `handleStorageNap` set computes `existingBytes = statePersistence.calculateBytes(prefix, key)` with the raw key while the entry is stored under scoped key `sk = keyFor(key)` (`@kehto/runtime/dist/index.js:3045-3050`); `@kehto/shell` `calculateBytes` compares `storedKey === excludeKey`, so overwrites count the previous entry and can produce false quota-exceeded errors. No shell interposition hook exists because `statePersistence` is constructed internally in `@kehto/shell` adaptHooks. Proposed upstream fix: pass `sk` to `calculateBytes` (or compare unscoped keys consistently) and add an overwrite-near-quota runtime regression test.
+- **Status:** Blocked (dependency); register REG-01. `@kehto/runtime` 0.33.0 `handleStorageNap` set computes `existingBytes = statePersistence.calculateBytes(prefix, key)` with the raw key while the entry is stored under scoped key `sk = keyFor(key)` (`@kehto/runtime/dist/index.js:3045-3050`); `@kehto/shell` `calculateBytes` compares `storedKey === excludeKey`, so overwrites count the previous entry and can produce false quota-exceeded errors. No shell interposition hook exists because `statePersistence` is constructed internally in `@kehto/shell` adaptHooks. Proposed upstream fix: pass `sk` to `calculateBytes` (or compare unscoped keys consistently) and add an overwrite-near-quota runtime regression test.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/runtime`)
 - **Spec:** NAP-STORAGE lines 107–113, 137–144: quota errors must be accurate for the requested write; stored entries are UTF-8 counted under the namespace budget.
@@ -373,7 +377,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** Sniff SVG and other textures, exclude raw SVG from delivery, remove `application/octet-stream` from the default allowlist, and implement SVG rasterization in a no-network sandboxed Worker with the specified size/dimension/time caps.
 
 ### R-03 — Only https/http schemes are supported and advertised
-- **Status:** Partially resolved (hashtree resolution blocked). Implemented `data:` decoding/sniffing, `blossom:` SHA-256/size verification with server fallback and host policy, one-hop `nostr:` reference resolution, and `htree:`/`hashtree:` reference parsing/filtering; `resource.info` advertises each scheme only when its resolver exists. Hashtree root/tree/chunk/CHK verification cannot run because no browser-compatible HTS-01 resolver exists in the platform and no backend is permitted; the scheme is advertised disabled and fails `unsupported-scheme`. Proposed upstream change: publish a client-verifiable HTS-01 resolver or sanctioned platform resolver contract. Tests: `resource-service-policy.test.ts` data/nostr/blossom/hashtree/registration cases.
+- **Status:** Partially resolved (hashtree resolution blocked); register REG-03. Implemented `data:` decoding/sniffing, `blossom:` SHA-256/size verification with server fallback and host policy, one-hop `nostr:` reference resolution, and `htree:`/`hashtree:` reference parsing/filtering; `resource.info` advertises each scheme only when its resolver exists. Hashtree root/tree/chunk/CHK verification cannot run because no browser-compatible HTS-01 resolver exists in the platform and no backend is permitted; the scheme is advertised disabled and fails `unsupported-scheme`. Proposed upstream change: publish a client-verifiable HTS-01 resolver or sanctioned platform resolver contract. Tests: `resource-service-policy.test.ts` data/nostr/blossom/hashtree/registration cases.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NAP-RESOURCE lines 105–115, 129–130: `data:` must decode if sent; `blossom:` must verify SHA-256 before delivery; `htree:` must verify root/tree/chunks/CHK without leaking keys; `nostr:` resolves one hop only with no recursion; unknown schemes fail `unsupported-scheme`; `resource.info` schemes are advisory.
@@ -622,7 +626,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Impact / required change:** Align manifest validation with fetch policy (reject insecure origins at parse time, or explicitly allow loopback with clear policy).
 
 ### M-05 — Icon/screenshot/preview metadata is parsed but never displayed or verified by shell UI
-- **Status:** Documented dormant. Icon/screenshot/preview metadata is parsed but no shell UI displays or fetches catalog presentation metadata, and optional NIP-5D 31990 handlers are not implemented; when display is added, SHA-256 fetch/decode and type rules (PNG/JPEG/WebP, no SVG, first preview only) are required. No code change needed while dormant.
+- **Status:** Documented dormant; register REG-04. Icon/screenshot/preview metadata is parsed but no shell UI displays or fetches catalog presentation metadata, and optional NIP-5D 31990 handlers are not implemented; when display is added, SHA-256 fetch/decode and type rules (PNG/JPEG/WebP, no SVG, first preview only) are required. No code change needed while dormant.
 - **Severity:** Low
 - **Owner:** Shell / contract (dormant feature)
 - **Spec:** NIP-5D Presentation/Icon lines 201–232: when icons/screenshots/previews are displayed, fetch+verify SHA-256 and decode; icon MUST be PNG/JPEG/WebP (no SVG); multiple previews ignored per rules; NIP-5D optional shell-catalog handlers (31990/N tags) are MAY.
@@ -663,7 +667,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - GitHub reports PR #13 merged (`merged_at 2026-07-03T10:55:15Z`, head `8c0645d32c`), but `naps/NAP-RESOURCE.md` is not present in the master tree at audit time. This log audits the PR head text and records the repository/publishing inconsistency for spec editors.
 
 ### SPEC-03 — NAP-RESOURCE DNS-time private-IP blocking and sandboxed Worker SVG rasterization exceed page-level fetch capabilities
-- **Status:** Recorded platform limitation; mitigated. Page-level `fetch` cannot observe DNS-resolved IPs before connection or inspect opaque redirects, and a no-network Worker cannot be absolutely guaranteed by page APIs. Implemented mitigations: host/IP policy for literals and hostnames, manual redirects capped at 5 with per-hop validation, opaque redirect rejection (`blocked-by-policy`), raw SVG rejection with safe-SVG checks and capped worker rasterization, and `decode-failed` when rasterization is unavailable. Proposed upstream change: define a browser fetch-broker/IP-observable mechanism or relax the DNS-time/SVG-Worker invariants; tracked with R-01/R-02.
+- **Status:** Recorded platform limitation; mitigated; register REG-06. Page-level `fetch` cannot observe DNS-resolved IPs before connection or inspect opaque redirects, and a no-network Worker cannot be absolutely guaranteed by page APIs. Implemented mitigations: host/IP policy for literals and hostnames, manual redirects capped at 5 with per-hop validation, opaque redirect rejection (`blocked-by-policy`), raw SVG rejection with safe-SVG checks and capped worker rasterization, and `decode-failed` when rasterization is unavailable. Proposed upstream change: define a browser fetch-broker/IP-observable mechanism or relax the DNS-time/SVG-Worker invariants; tracked with R-01/R-02.
 - NAP-RESOURCE lines 122–136 require blocking private/link-local/metadata addresses **after DNS resolution before connection** and re-checking every redirect, plus lines 127–130/199–200 require SVG rasterization in a **no-network sandboxed Worker**. Browser page-level `fetch` does not expose resolved IP addresses or intercept DNS resolution, and Worker/CSP facilities cannot guarantee these stronger invariants without browser/platform support. R-01/R-02 are implementation gaps to be mitigated, but full compliance needs a governing spec relaxation or platform mechanism (e.g., an out-of-page fetch broker) rather than a local convention.
 
 ### SPEC-04 — Web projection transport/handshake drift

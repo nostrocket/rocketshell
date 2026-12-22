@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "tests/browser",
-  testMatch: "shell.spec.ts",
+  testMatch: ["shell.spec.ts", "nip5d-transport.spec.ts"],
   timeout: 30_000,
   use: { baseURL: "http://127.0.0.1:4173/rocketshell/", trace: "retain-on-failure" },
   webServer: {

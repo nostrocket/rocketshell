@@ -1,0 +1,92 @@
+name: formal-model
+
+# Optional pinned oracle verification. This workflow is manual/scheduled only:
+# it is not part of the pull-request gate or the Pages verify -> build -> deploy
+# chain. The formal model is an independent audit oracle (MPL-2.0), not a
+# normative specification or a runtime/build dependency of this repository.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  formal-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      FORMAL_REPO: https://github.com/nostrocket/Nostr-Applet-Protocol-Formal-Verification
+      FORMAL_COMMIT: 0ffc82f59adba7de8e7aaa94bcebad8d1be79628
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch pinned formal model (MPL-2.0)
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/formal-model"
+          git -C "$RUNNER_TEMP/formal-model" remote add origin "$FORMAL_REPO"
+          git -C "$RUNNER_TEMP/formal-model" fetch --depth 1 origin "$FORMAL_COMMIT"
+          git -C "$RUNNER_TEMP/formal-model" checkout --detach FETCH_HEAD
+          actual="$(git -C "$RUNNER_TEMP/formal-model" rev-parse HEAD)"
+          test "$actual" = "$FORMAL_COMMIT"
+          # Checked-in trace fixtures must carry the same license notice.
+          cmp tests/formal/LICENSE "$RUNNER_TEMP/formal-model/LICENSE"
+          echo "FORMAL_DIR=$RUNNER_TEMP/formal-model/lean" >> "$GITHUB_ENV"
+
+      - name: Install elan and the pinned Lean toolchain
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build model and oracle
+        run: |
+          set -euo pipefail
+          cd "$FORMAL_DIR"
+          lake build
+
+      - name: Replay oracle traces and verify the signed relay fixture
+        run: |
+          set -euo pipefail
+          cd "$FORMAL_DIR"
+          .lake/build/bin/napplet-tracegen traces
+          git -C "$RUNNER_TEMP/formal-model" diff --exit-code -- lean/traces
+          ./scripts/check_traces.sh
+          verifier="$RUNNER_TEMP/bip340-reference.py"
+          curl -fsSL --retry 3 -o "$verifier" \
+            https://raw.githubusercontent.com/bitcoin/bips/fdcd8024595bc1e97db73883e716dbb91627c371/bip-0340/reference.py
+          echo "4b1d4ad9e60820df4a6d239733d52b014bc03e4c47afd757a2fe4d3b586d892c  $verifier" | sha256sum --check
+          python3 scripts/check_signed_relay.py "$verifier" traces/relay-query-signed.in.ndjson
+
+      - name: Axiom audit, binding table, and no-sorry check
+        run: |
+          set -euo pipefail
+          cd "$FORMAL_DIR"
+          lake env lean Audit.lean | tee "$RUNNER_TEMP/axioms.txt"
+          if grep -v "depends on axioms: \[propext\(, Classical.choice\)\?\(, Quot.sound\)\?\]\|does not depend on any axioms" "$RUNNER_TEMP/axioms.txt"; then
+            echo "::error::non-standard axiom found"
+            exit 1
+          fi
+          python3 scripts/binding_api_table.py --check
+          if grep -rnw sorry Napplet Napplet.lean OracleMain.lean TraceGen.lean; then
+            echo "::error::sorry found"
+            exit 1
+          fi
+
+      - name: Bootstrap lock browser check
+        run: |
+          set -euo pipefail
+          npx --yes playwright@1.62.1 install --with-deps chromium
+          chrome_bin="$(find "$HOME/.cache/ms-playwright" -type f -name chrome | head -n 1)"
+          if [ -z "$chrome_bin" ]; then
+            chrome_bin="$(find "$HOME/.cache/ms-playwright" -type f -name headless_shell | head -n 1)"
+          fi
+          if [ -z "$chrome_bin" ]; then
+            echo "::error::Chromium binary missing for bootstrap lock check"
+            exit 1
+          fi
+          cd "$FORMAL_DIR"
+          CHROME="$chrome_bin" python3 scripts/check_bootstrap_lock.py

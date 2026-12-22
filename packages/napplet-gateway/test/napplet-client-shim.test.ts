@@ -2,7 +2,7 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { injectNappletClientShim } from "../src/index.js";
 
-const SRCDOC = '<html><head><script data-kehto-nip5d-injection>window.injected = true;</script></head><body></body></html>';
+const SRCDOC = '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; connect-src \'none\'"><script data-kehto-nip5d-injection>window.injected = true;</script></head><body></body></html>';
 const PRE_PATTERN = /<script data-shell-napplet-shim-pre>([\s\S]*?)<\/script>/;
 const POST_PATTERN = /<script data-shell-napplet-shim>([\s\S]*?)<\/script>/;
 
@@ -68,6 +68,8 @@ describe("napplet client shim injection", () => {
     expect(pre).toContain("__shellNappletPort");
     expect(post).toContain("__shellRestoreMessageChannel");
     expect(injected).toContain("window.injected = true;");
+    expect(injected.indexOf('<meta http-equiv="Content-Security-Policy"')).toBe(injected.indexOf("<head>") + 6);
+    expect(injected.indexOf('<meta http-equiv="Content-Security-Policy"')).toBeLessThan(injected.indexOf("data-shell-napplet-shim-pre"));
     expect(injected.indexOf("data-shell-napplet-shim-pre")).toBeLessThan(injected.indexOf("data-kehto-nip5d-injection"));
     expect(injected.indexOf("data-shell-napplet-shim>")).toBeGreaterThan(injected.indexOf("data-kehto-nip5d-injection"));
     expect(injectNappletClientShim("<html></html>")).toBe("<html></html>");

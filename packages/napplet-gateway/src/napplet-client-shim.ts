@@ -443,5 +443,8 @@ export function injectNappletClientShim(srcdoc: string): string {
   const end = srcdoc.indexOf(close, start + marker.length);
   if (end < 0) return srcdoc;
   const after = end + close.length;
-  return PRE_SCRIPT + srcdoc.slice(0, start) + srcdoc.slice(start, after) + POST_SCRIPT + srcdoc.slice(after);
+  // NIP-5D requires the CSP meta element to stay the first element in <head>.
+  // Inject the capture prelude immediately before the NIP-5D namespace script,
+  // i.e. after the Kehto head bootstrap (which starts with the CSP meta).
+  return srcdoc.slice(0, start) + PRE_SCRIPT + srcdoc.slice(start, after) + POST_SCRIPT + srcdoc.slice(after);
 }

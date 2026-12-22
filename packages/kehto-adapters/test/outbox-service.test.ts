@@ -502,6 +502,28 @@ describe("outbox subscriptions", () => {
 });
 
 describe("outbox publish", () => {
+  it("refuses ciphertext-looking publish content before planning or consent", async () => {
+    const mocks = makeRouter();
+    const requestPublishConsent = vi.fn(async () => true);
+    const service = createService(mocks.router, { requestPublishConsent });
+    const send = vi.fn();
+    service.handleMessage("window-1", {
+      type: "outbox.publish",
+      id: "pub-cipher",
+      event: { kind: 1, created_at: 1, content: "Zm9v?iv=YmFy", tags: [] },
+      options: { relays: ["wss://relay.example/"] }
+    } as never, send);
+    expect(send).toHaveBeenCalledWith({
+      type: "outbox.publish.result",
+      id: "pub-cipher",
+      error: "blocked: ciphertext from napplet",
+      ok: false
+    });
+    expect(requestPublishConsent).not.toHaveBeenCalled();
+    expect(mocks.planPublish).not.toHaveBeenCalled();
+    expect(mocks.publishWithPlan).not.toHaveBeenCalled();
+  });
+
   it("validates event input and explicit relays before planning", async () => {
     const mocks = makeRouter();
     const service = createService(mocks.router);

@@ -1,7 +1,7 @@
 import { createShellBridge, originRegistry, type ShellBridge } from "@kehto/shell";
 import { createHostAuditTrail, createIntentPreferenceStore, createLinkDecisionStore, createOutboxPublishAllowanceStore, createShellSettingsStore, createStorageConfigStore, createUploadAllowanceStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, seedShellRelays, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
 import { createManifestResolver, createPermissionPrincipal, createPlatformPermissionAdapter, createPlatformShellAdapter, createRelayConfiguration, normalizeOutboundNappletMessage, registerCoreServices, toKehtoOriginIdentity, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
-import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, shouldDropNappletMessage, type CreateWindowOptions, type PackageStore, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
+import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, type CreateWindowOptions, type PackageStore, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
 import { computeCatalogId, verifyManifestEvent } from "@platform/napplet-manifest";
 import {
   MAILBOX_LIST_KIND, accounts, blossomServers$, createAccountListEditor, eventStore, fallbackBlossomServers$,
@@ -15,6 +15,7 @@ import { openNappletSettingsModal } from "./napplet-settings-modal.js";
 import { openLinkPrompt } from "./link-prompt.js";
 import { openUploadConsent } from "./upload-consent.js";
 import { openOutboxConsent } from "./outbox-consent.js";
+import { decideNappletMessage } from "./napplet-message-filter.js";
 import { createReadyRegistry } from "./ready-registry.js";
 import { coordinateServiceWorkerUpdates, recordWorkerProtocolFailure } from "./service-worker-update.js";
 import { PlatformMetadataStore } from "./platform-metadata.js";
@@ -211,10 +212,10 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     onAclCheck: (event) => audit.recordAcl(event),
     onUnroutedMessage: (info) => audit.recordUnrouted(info),
     permissions: createPlatformPermissionAdapter(),
-    filterNappletMessage: (windowId, message) => {
-      if (shouldDropNappletMessage(message)) return "drop";
-      return windowBridge?.messageDecision(windowId) ?? "defer";
-    },
+    filterNappletMessage: (windowId, message) => decideNappletMessage(windowId, message, {
+      admissionDecision: windowBridge?.messageDecision(windowId) ?? "defer",
+      postToNapplet: (targetWindowId, outbound) => originRegistry.postToNapplet(targetWindowId, outbound)
+    }),
     onNappletMessage: (windowId, message) => {
       windowBridge?.admit(windowId);
       windowBridge?.receiveNappletMessage(windowId, message);

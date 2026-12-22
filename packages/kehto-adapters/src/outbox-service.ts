@@ -15,6 +15,7 @@ import type {
 } from "@kehto/services";
 import type { RelayPolicy } from "@platform/nostr-engine";
 import { decryptIncomingEvent } from "./incoming-decryption.js";
+import { looksLikeNappletCiphertext } from "./napplet-ciphertext.js";
 
 export interface OutboxPublishConsentContext {
   readonly windowId: string;
@@ -450,6 +451,10 @@ export function createShellOutboxService(options: ShellOutboxServiceOptions): Se
     const id = typeof m.id === "string" ? m.id : "";
     if (!m.event || typeof m.event !== "object" || Array.isArray(m.event)) {
       sendError(send, "outbox.publish.result", id, "invalid filter", { ok: false });
+      return;
+    }
+    if (looksLikeNappletCiphertext(m.event.content)) {
+      sendError(send, "outbox.publish.result", id, "blocked: ciphertext from napplet", { ok: false });
       return;
     }
     const publishOptions = sanitizePublishOptions(m.options);
