@@ -222,7 +222,7 @@ describe("package gateway", () => {
     const fetcher = vi.fn(async () => new Response(fixture.bytes.slice().buffer, { headers: { "content-type": "text/html" } }));
     const store = new MemoryPackageStore();
     const installed = await installRemotePackage(store, fixture.event, { fetch: fetcher as typeof fetch, wiredDomains: WIRED_DOMAINS });
-    expect(fetcher).toHaveBeenCalledWith("https://cdn.example/" + fixture.artifactHash, expect.objectContaining({ credentials: "omit", redirect: "manual", referrerPolicy: "no-referrer" }));
+    expect(fetcher).toHaveBeenCalledWith("https://cdn.example/" + fixture.artifactHash, expect.objectContaining({ credentials: "omit", redirect: "follow", referrerPolicy: "no-referrer" }));
     expect((await store.getActive(installed.catalogId))?.artifactHash).toBe(fixture.artifactHash);
   });
 

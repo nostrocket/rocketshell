@@ -122,7 +122,7 @@ describe("verified artifact fetching", () => {
     ]);
     for (const request of requests) {
       expect(request.init?.method).toBe("GET");
-      expect(request.init?.redirect).toBe("manual");
+      expect(request.init?.redirect).toBe("follow");
       expect(request.init?.credentials).toBe("omit");
       expect(request.init?.referrerPolicy).toBe("no-referrer");
     }
@@ -168,21 +168,38 @@ describe("verified artifact fetching", () => {
     });
   });
 
-  it("does not follow redirects and falls back to another server", async () => {
+  it("accepts Blossom redirects whose final bytes match the manifest hash", async () => {
+    const manifest = await manifestFor(["https://redirect.example"]);
+    const fetchImpl = (async () => {
+      const response = bodyResponse(GOOD_BYTES);
+      Object.defineProperty(response, "redirected", { value: true });
+      return response;
+    }) as typeof fetch;
+    const result = await fetchVerifiedArtifact(manifest, { fetchImpl });
+    expect(result.server).toBe("https://redirect.example");
+    expect(result.artifactHash).toBe(manifest.artifactHash);
+    expect(new TextDecoder().decode(result.bytes)).toBe(new TextDecoder().decode(GOOD_BYTES));
+  });
+
+  it("rejects mismatched bytes behind a redirect and falls back to another server", async () => {
     const manifest = await manifestFor(["https://redirect.example", "https://good.example"]);
     const requested: string[] = [];
     const fetchImpl = (async (input: RequestInfo | URL): Promise<Response> => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       requested.push(url);
       if (url.startsWith("https://redirect.example/")) {
-        return new Response(null, { status: 302, headers: { location: "https://evil.example/steal" } });
+        const response = bodyResponse(OTHER_BYTES);
+        Object.defineProperty(response, "redirected", { value: true });
+        return response;
       }
       return bodyResponse(GOOD_BYTES);
     }) as typeof fetch;
     const result = await fetchVerifiedArtifact(manifest, { fetchImpl });
     expect(result.server).toBe("https://good.example");
-    expect(requested.every((url) => url.startsWith("https://redirect.example/") || url.startsWith("https://good.example/"))).toBe(true);
-    expect(requested.some((url) => url.includes("evil.example"))).toBe(false);
+    expect(requested).toEqual([
+      "https://redirect.example/" + manifest.artifactHash,
+      "https://good.example/" + manifest.artifactHash,
+    ]);
   });
 
   it("rejects tampered bytes with one byte changed", async () => {

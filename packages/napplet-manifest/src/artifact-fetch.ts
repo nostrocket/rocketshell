@@ -118,7 +118,9 @@ export async function fetchVerifiedArtifact(manifest: NappletManifest, options: 
   }
   const init: RequestInit = {
     method: "GET",
-    redirect: "manual",
+    // BUD-01 GET /<sha256> permits a 3xx redirect to a blob URL carrying the same hash
+    // (for example a CDN); the SHA-256 verification below authenticates the final bytes.
+    redirect: "follow",
     credentials: "omit",
     referrerPolicy: "no-referrer",
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
@@ -131,7 +133,7 @@ export async function fetchVerifiedArtifact(manifest: NappletManifest, options: 
     } catch {
       continue;
     }
-    if (response.redirected || !response.ok) {
+    if (!response.ok) {
       try {
         await response.body?.cancel();
       } catch {

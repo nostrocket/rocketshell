@@ -628,7 +628,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 - **Spec:** NIP-5D Presentation/Icon lines 201–232: when icons/screenshots/previews are displayed, fetch+verify SHA-256 and decode; icon MUST be PNG/JPEG/WebP (no SVG); multiple previews ignored per rules; NIP-5D optional shell-catalog handlers (31990/N tags) are MAY.
 - **Evidence:** `packages/napplet-manifest/src/parser.ts:336-366` parses display metadata, but no shell UI consumes/fetches/renders/verifies icons, screenshots, or previews; optional 31990 handler support is absent.
 - **Impact / required change:** If/when the shell displays catalog metadata, implement the fetch/hash/decode/type rules; otherwise record this as intentionally dormant.
-- **Aligned:** Remote install verifies manifest signatures (`parser.ts:520-531`), computes catalog IDs per NIP-5D/NAP-INTENT (`catalog-id.ts:17-52`), fetches artifacts with manual redirect/no credentials/timeout/size cap and SHA-256 verification (`packages/napplet-gateway/src/remote-package.ts:30-72`, `artifact-fetch.ts:88-148`, `artifact.ts:8-18`), skips invalid server hints, and parser constraints (one `x`, `d` only on 35129, nonempty plain content, title/source/icon/media/lineage/capabilities validation) broadly match. Optional `screenshot`/`preview` malformed-field handling is lenient as NIP-5D permits.
+- **Aligned:** Remote install verifies manifest signatures (`parser.ts:520-531`), computes catalog IDs per NIP-5D/NAP-INTENT (`catalog-id.ts:17-52`), fetches artifacts following BUD-01 3xx Blossom redirects with no credentials/timeout/size cap and SHA-256 verification (`packages/napplet-gateway/src/remote-package.ts:30-72`, `artifact-fetch.ts:88-148`, `artifact.ts:8-18`), skips invalid server hints, and parser constraints (one `x`, `d` only on 35129, nonempty plain content, title/source/icon/media/lineage/capabilities validation) broadly match. Optional `screenshot`/`preview` malformed-field handling is lenient as NIP-5D permits.
 
 ---
 
@@ -683,7 +683,7 @@ Per-finding resolution notes below name implementation, tests, or the exact bloc
 ## Appendix B — Appears aligned (verified, outside the gaps above)
 
 - **NIP-5D sandbox basics:** `sandbox="allow-scripts"` without `allow-same-origin` (window-manager.ts:185); sealed `nostr`/`fetch`/`WebSocket`/storage globals (response-builder.ts:9-10); `connect-src 'none'`; no `window.nostr`.
-- **Remote install integrity:** manifest signature verification, catalog-id computation, manual artifact fetch with no credentials/timeout/size cap, SHA-256 verification, and rejection of invalid hints match NIP-5D/NAP-INTENT.
+- **Remote install integrity:** manifest signature verification, catalog-id computation, BUD-01 redirect-following artifact fetch with no credentials/timeout/size cap, SHA-256 verification, and rejection of invalid hints match NIP-5D/NAP-INTENT.
 - **NAP-IDENTITY:** Read-only identity methods, wire/error shapes, provider mapping for standard list kinds (`packages/kehto-adapters/src/identity-providers.ts`), and account-change wiring (`service-registration.ts:173-183`) are broadly aligned aside from T-01/T-02 and ID-01.
 - **NAP-INC:** Convention transposition, channel open/result ordering, `onClosed` retention, sender exclusion, exact topic routing, and channel listing are aligned aside from C-01–C-05.
 - **NAP-STORAGE:** Shared vs instance scoping mechanics, `keys` filtering, default 512 KiB quota, and error for invalid scope/missing key parameter are aligned aside from ST-01–ST-03 and M-02 provenance.
