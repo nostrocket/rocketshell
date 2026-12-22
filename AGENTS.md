@@ -210,6 +210,7 @@ report the baseline separately.
 - Before committing, run every test suite and check defined by CI and require all
   of them to pass. Never create a commit with a known CI test or check failure.
 - Commit every completed change before handing work back to user.
+- Always push directly to `main`. Never create, switch to, or push branches.
 - Keep each commit focused on one logical change.
 - Write every commit message as a problem statement using this subject format:
   `problem: <affected subject> <undesirable condition or missing capability>`.
