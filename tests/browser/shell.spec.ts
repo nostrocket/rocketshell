@@ -787,14 +787,14 @@ test("refresh restores open installed napplets", async ({ page }) => {
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
-  await page.getByRole("button", { name: "Open Log New Problem" }).click();
+  await page.getByRole("button", { name: "Open Problem Composer" }).click();
   await expect(page.locator(".napplet-window")).toHaveCount(2);
-  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
 
   await page.reload();
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect(page.locator(".napplet-window")).toHaveCount(2);
-  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
 });
 
 test("refresh restores catalog-keyed sessions and discards legacy dock state without relay discovery", async ({ page }) => {
@@ -802,8 +802,8 @@ test("refresh restores catalog-keyed sessions and discards legacy dock state wit
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
-  await page.getByRole("button", { name: "Open Log New Problem" }).click();
-  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await page.getByRole("button", { name: "Open Problem Composer" }).click();
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
   await page.evaluate(() => {
     localStorage.setItem("shell.window-session.v2", JSON.stringify({
       version: 2,
@@ -815,9 +815,9 @@ test("refresh restores catalog-keyed sessions and discards legacy dock state wit
   await page.reload();
   await expect(page.locator("#status")).toHaveText("Platform ready");
   await expect(page.locator(".napplet-window")).toHaveCount(2);
-  await expect(page.locator('iframe[title="log-new-problem"]')).toHaveCount(1);
+  await expect(page.locator('iframe[title="problem-composer"]')).toHaveCount(1);
   await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
-  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["log-new-problem"]]);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["problem-composer"]]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.open-napplets"))).toBeNull();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.window-session.v2"))).toBeNull();
 });
@@ -1054,12 +1054,12 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
   }, pubkey);
 
   await page.goto("./");
-  await expect(page.getByRole("button", { name: "Open Log New Problem" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open Problem Composer" })).toBeVisible();
   await page.evaluate(() => window.__platformTest?.connectExtension());
-  await page.getByRole("button", { name: "Open Log New Problem" }).click();
-  const iframe = page.locator('iframe[title="log-new-problem"]');
+  await page.getByRole("button", { name: "Open Problem Composer" }).click();
+  const iframe = page.locator('iframe[title="problem-composer"]');
   await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
-  const frame = page.frameLocator('iframe[title="log-new-problem"]');
+  const frame = page.frameLocator('iframe[title="problem-composer"]');
   await expect(frame.getByRole("toolbar", { name: "Markdown formatting" })).toBeVisible();
   const boldButton = frame.getByRole("button", { name: "Bold" });
   await expect(boldButton).toBeEnabled();

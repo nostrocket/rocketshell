@@ -13,7 +13,7 @@
   ],
   "defaultTarget": "named",
   "named": [
-    "log-new-problem"
+    "problem-composer"
   ],
   "discover": {
     "enabled": true,
@@ -31,13 +31,17 @@
     "command": "kehto"
   },
   "metadata": {
-    "name": "log-new-problem",
-    "title": "Log New Problem",
-    "description": "Create and publish NIP-1971 root and child problems.",
+    "name": "problem-composer",
+    "title": "Problem Composer",
+    "description": "Create, edit, and publish NIP-1971 problem records.",
     "archetypes": [
       {
         "slug": "composer",
         "convention": "napplet:composer/problem-child"
+      },
+      {
+        "slug": "composer",
+        "convention": "napplet:composer/problem-edit"
       }
     ]
   }
