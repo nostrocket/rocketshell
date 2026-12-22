@@ -43,12 +43,25 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 | Manifest and NIP-5D installation | M-01–M-05 | 0 | 0 | 3 | 2 | 5 |
 | Napplet and test/fixture legacy usage | N-01–N-02 | 0 | 0 | 1 | 1 | 2 |
 | **Total** | **65 findings** | **3** | **19** | **30** | **13** | **65** |
+## Resolution summary
+
+Resolution snapshot (post-remediation): dependencies `@kehto/shell` 0.40.0, `@kehto/runtime` 0.33.0, `@kehto/services` 0.36.2, `@napplet/core` 0.46.0, `@napplet/nap` 0.45.1, `@napplet/conformance` 0.33.0; living specs re-verified, with NAP-RESOURCE audited against PR #80 head `ae5b9c64` (SPEC-02).
+
+| Status | Count | IDs |
+| --- | ---: | --- |
+| Resolved | 61 | all findings except C-02, ST-02, R-03, M-05 |
+| Blocked (dependency) | 2 | C-02, ST-02 |
+| Partially resolved (dependency/resolver blocked) | 1 | R-03 (data/blossom/nostr implemented; hashtree resolver missing) |
+| Documented dormant | 1 | M-05 |
+
+Per-finding resolution notes below name implementation, tests, or the exact blocker and proposed upstream change. Platform limitations in R-01/R-02 remain tracked in SPEC-03. Shell policy choices delegated by specs: C-03 topic ceiling 1024 UTF-8 bytes; C-05 INC channel-open limit 10 per 10 s sliding window per subject lifecycle; M-02 trusted-local built-ins behind explicit opt-in and local provenance principal.
 
 ---
 
 ## 1. NIP-5D transport and sandbox isolation
 
 ### T-01 — No MessagePort handshake; NAP traffic uses window.postMessage
+- **Status:** Resolved. Upgraded to `@kehto/shell` 0.40.0 (NIP-5D `napplet.hello` MessagePort handshake). `apps/shell/src/platform.ts` (`BrowserWindowBridge` and outbound interposition) and `packages/napplet-gateway/src/window-manager.ts` route NAP traffic over the transferred port. Tests: `packages/kehto-adapters/test/shell-adapter.test.ts` (bound-port pushes), `packages/napplet-gateway/test/napplet-client-shim.test.ts` (port requests), `tests/browser/shell.spec.ts` fixture isolation and unregistered-source checks.
 - **Severity:** Critical
 - **Owner:** Dependency (`@kehto/shell`) + shell bridge wiring
 - **Spec:** NIP-5D Transport lines 31–35, 45: the shell initiates `napplet.hello` with a transferred `MessageChannel` port; all NAP messages MUST travel over that port; the shell MUST NOT send NAP messages via `iframeWindow.postMessage`.
@@ -56,6 +69,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement the NIP-5D `napplet.hello` transfer handshake and move every NAP request, response, and push onto the transferred port. Window-level messaging must be limited to the hello/lifecycle messages NIP-5D allows.
 
 ### T-02 — Identity binds to iframe.contentWindow before load, not to a validated hello port
+- **Status:** Resolved. `@kehto/shell` 0.40.0 `originRegistry` maps the iframe source window to `windowId` before load; identity binds to a single verified port on `napplet.hello`, and post-handoff window messages or failed hello tear down. `NappletWindowManager.handleRevoked` removes windows and the platform unregisters runtime state. Tests: shell-adapter "revokes a binding on post-handoff window messages", gateway readiness-timeout/registration tests, browser unregistered-source and fixture isolation tests.
 - **Severity:** Critical
 - **Owner:** Dependency (`@kehto/shell`) + shell/gateway
 - **Spec:** NIP-5D Identity lines 72–84: compute `(dTag, artifactHash)` from the verified manifest; verify `napplet.hello` on the transferred port, bind the port to the verified identity, and treat hello failure as a bootstrap failure.
@@ -63,6 +77,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Bind identity only after validating `napplet.hello` on the shell-created port, tie all service authorization to that port, close/revoke on invalid hello or port close, and remove pre-load window binding.
 
 ### T-03 — Embedding document lacks frame-src 'none' CSP before iframe creation
+- **Status:** Resolved. `apps/shell/index.html` enforces `frame-src 'none'` via CSP meta, and `@kehto/shell` 0.40.0 `prepareNappletSrcdoc` verifies the embedding policy before iframe creation; the window manager refuses load when srcdoc preparation fails. Tests: gateway "builds injected srcdoc responses from trusted bytes while keeping raw route bytes untouched" and browser fixture loading.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NIP-5D Identity line 70: the embedding document MUST enforce `frame-src 'none'` (CSP) before creating any napplet iframe, and MUST NOT load a napplet when it cannot ensure this.
@@ -70,6 +85,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Enforce `frame-src 'none'` on the shell/embedding document before iframe creation (meta tag may lack `frame-ancestors` but `frame-src` is supported), and refuse napplet load if the policy cannot be confirmed.
 
 ### T-04 — WebRTC constructors are not removed from napplet global scope
+- **Status:** Resolved. `@kehto/shell` 0.40.0 prelude removes RTC* own properties (including vendor-prefixed variants) as non-writable/non-configurable `undefined`; `packages/napplet-gateway/src/response-builder.ts` no longer injects a custom sealed-globals prelude. Tests: gateway raw/injected srcdoc test and browser fixture isolation dataset.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/shell` prelude / `@napplet` helpers) or shell response builder
 - **Spec:** NIP-5D Security line 369: the shell MUST remove every `RTC*` own property from the napplet global object, including vendor-prefixed variants, making them non-writable and non-configurable `undefined`.
@@ -77,6 +93,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Extend the sealed-globals prelude to enumerate and delete/lock all `RTC*` own properties and prefixed aliases.
 
 ### T-05 — No teardown on replacement, navigation, second hello, port close, or second load
+- **Status:** Resolved. `@kehto/shell` 0.40.0 `observeFrame` rejects child browsing contexts and detects second load/navigation, the hello port accepts one bind, and port close revokes; `window-manager.ts` observes frames and `handleRevoked` removes windows while the platform unregisters identity/runtime state. Tests: shell-adapter revocation/push tests, gateway readiness/tamper teardown tests, browser "closing a Napplet removes its window and authenticated session".
 - **Severity:** High
 - **Owner:** Shell + dependency
 - **Spec:** NIP-5D Identity lines 84–98: teardown MUST occur on a second hello/window message, a second load/navigation, a port close, or an error; close the port explicitly; reject child browsing contexts (e.g. `contentWindow.length > 0`).
@@ -84,6 +101,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Wire NIP-5D lifetime checks to the frame: detect second load/navigation and replace/close port, reject nested browsing contexts, close port on teardown, and unregister identity/runtime state on any revocation signal.
 
 ### T-06 — Console capture uses window-level postMessage and patches console
+- **Status:** Resolved. Deleted `packages/napplet-gateway/src/console-prelude.ts`; console capture no longer posts `__rocketshell.console` window messages, and `response-builder.ts` serves artifact bytes with only the NIP-5D wrapper. Tests: gateway "builds injected srcdoc responses from trusted bytes while keeping raw route bytes untouched"; no post-handoff non-hello window messages remain.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NIP-5D Transport line 35 (only window-level message is `napplet.hello`), Identity lines 86–89 (post-handoff window messages are replacement signals), Security line 350 (injection limited to `window.napplet` except capability removal).
@@ -91,6 +109,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Move console capture onto the NAP port or remove it from the protocol surface; do not post non-hello window messages after handoff, and keep injected script compatible with the NIP-5D injection constraint.
 
 ### T-07 — No refusal/prevention of nested browsing contexts or prerender/preconnect hints
+- **Status:** Resolved. `@kehto/shell` 0.40.0 `prepareNappletSrcdoc` scans/removes forbidden nested browsing-context markup and prerender/preconnect/dns-prefetch hints, and `observeFrame` rejects child contexts. Tests: gateway srcdoc sanitization test and browser fixture isolation.
 - **Severity:** Medium
 - **Owner:** Shell / dependency
 - **Spec:** NIP-5D Identity lines 92–94 and Security lines 371–377: SHOULD prevent/reject nested `iframe/frame/frameset/object/embed/portal/fencedframe` contexts and `<link rel="prerender|preconnect|dns-prefetch">`.
@@ -98,6 +117,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Add pre-load artifact HTML checks/removal (or reject) for forbidden browsing-context elements and link resource hints.
 
 ### T-08 — Injected CSP and markup differ from NIP-5D baseline
+- **Status:** Resolved. CSP baseline and injection now come from `@kehto/shell` 0.40.0 `prepareNappletSrcdoc` (NIP-5D baseline, including media-src handling) instead of the custom nonce/CSP rewriting that was in `response-builder.ts`; raw artifact responses remain untouched. Tests: gateway srcdoc/raw route test and browser fixture startup tests.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NIP-5D Security lines 357–359 (CSP baseline: `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'` — no `unsafe-inline`/`unsafe-eval`; `media-src 'none'` baseline) and line 350 injection constraint.
@@ -110,6 +130,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 2. NAP-SHELL
 
 ### S-01 — The `shell` domain is excluded from wired domains and rejected in manifests
+- **Status:** Resolved. `packages/platform-contract/src/domains.ts` keeps `shell` mandatory/wired, `apps/shell/src/domain-environment.ts` prepends and exposes `shell`, and manifest admission accepts declared `shell`. Tests: `packages/platform-contract/test/contract.test.ts`, `apps/shell/src/domain-environment.test.ts`, `packages/napplet-gateway/test/gateway.test.ts` (R/O declarations against wired shell domains).
 - **Severity:** High
 - **Owner:** Shell + contract
 - **Spec:** NAP-SHELL lines 12, 16–25, 56–60, 119–132: `window.napplet.shell` availability is signalled by presence; environment/capabilities should reflect what is exposed; `shell` is a protocol domain.
@@ -117,6 +138,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Treat `shell` as always wired/exposed, do not reject manifests that declare it, and report it consistently in environment/services.
 
 ### S-02 — `shell.supports()` is async-gated and false before `shell.init`
+- **Status:** Resolved in `@kehto/shell` 0.40.0. `makeShell().supports(domain)` is synchronous and local, reading own-property presence on the injected `window.napplet` object, so it works before `shell.init`. Verified in the installed prelude; browser fixture and gateway tests exercise namespace availability.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-SHELL lines 56–60: `supports(domain)` MUST be synchronous/local and work before `shell.init`, reflecting whether the injected namespace object is present.
@@ -124,6 +146,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Derive `supports` from the injected `window.napplet` namespace presence (local, synchronous), not from `environment` received after init.
 
 ### S-03 — Domain servicing is gated on `shell.ready`
+- **Status:** Resolved. `@kehto/shell` 0.40.0 registers the session at port bind/dispatch before any readiness exchange, and `apps/shell/src/platform.ts` `broadcastToDomain` targets `managed.identity.exposedDomains` independent of readiness or ACL. Tests: shell-adapter "delivers shell pushes over the bound NIP-5D port", gateway/session tests; readiness remains optional.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`) + shell wiring
 - **Spec:** NAP-SHELL lines 119–132: other domains must remain usable before, during, and after the readiness exchange; the runtime MUST NOT gate domain calls/availability on `shell.ready`/`shell.init`.
@@ -135,6 +158,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 3. NAP-IDENTITY
 
 ### ID-01 — `identity.changed` is gated behind readiness environment and session registration
+- **Status:** Resolved shell-side. `apps/shell/src/platform.ts` broadcasts `identity.changed` via `broadcastToDomain("identity")` over exposed domains without readiness or ACL gating, including clear/sign-out. Tests: `packages/kehto-adapters/test/service-registration.test.ts` account-change notification and browser account-switch push coverage.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`) + shell bootstrap
 - **Spec:** NAP-IDENTITY lines 153, 239–240: the shell MUST emit `identity.changed` to loaded napplets whenever the shell-user identity changes, and with `pubkey: ""` when it is cleared, disconnected, or signed out; NAP-SHELL lines 119–132 forbid gating other domains on readiness.
@@ -147,6 +171,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 4. NAP-THEME
 
 ### TH-01 — Theme broadcasts are gated by readiness environment and filtered by a `theme:read` ACL
+- **Status:** Resolved shell-side. Host theme service `onBroadcast` forwards to `broadcastToDomain("theme")` for napplets whose exposed domains include theme, without readiness or ACL filtering; ACL checks remain only where the spec allows (`theme.get`). Tests: `apps/shell/src/settings-view.test.ts` theme payloads and browser preferences theme coverage.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-THEME lines 131–136: the shell MUST broadcast `theme.changed` to all napplets to which it exposes `theme`, MUST NOT deliver it to napplets without that domain, and MUST NOT infer grants from manifest R/O; Security line 165 allows an ACL/consent check only for `theme.get` ("MAY"). NAP-SHELL lines 119–132 forbid gating other domains on readiness.
@@ -159,6 +184,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 5. NAP-INTENT
 
 ### I-01 — Binding exposes legacy object invoke/open API, not convention-URI API
+- **Status:** Resolved. `@kehto/shell` 0.40.0 implements canonical convention-URI `intent.invoke`/`open` normalization and validation; `packages/host-services/src/intent-service.ts` validates normalized requests; built-ins migrated (N-01). Tests: `packages/host-services/test/intent-service.test.ts`, gateway legacy-manifest rejection, browser fixture structured intent check.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-INTENT API lines 34–39, 53–60, 76–86, 139–154, 156–175: `intent.invoke(conventionUri, payload?, options?)`, `intent.open(conventionUri, payload?)`, `IntentRequest` with `handlerHint?`, convention URI normalization/validation (percent-decoding, duplicate/encoding rejection, `naddr` fragment decode, query/payload exclusivity), and no legacy archetype/newWindow API.
@@ -166,6 +192,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Replace with the convention-URI API and normalization/validation rules; map `handlerHint` and options through the wire and reject malformed conventions consistently.
 
 ### I-02 — No `intent.onDelivery`; delivery uses legacy `inc.event` posted directly
+- **Status:** Resolved. `@kehto/shell` 0.40.0 provides `intent.onDelivery` with pre-handler buffering; the host intent service sends spec `intent.deliver` over the NAP port and restore uses `deliverIntent`; no legacy `inc.event` intent delivery remains. Tests: intent-service port delivery, cold payload buffering/once delivery, target-ready deferral, browser "settles intent result before caller navigation unmounts it".
 - **Severity:** High
 - **Owner:** Shell + dependency
 - **Spec:** NAP-INTENT lines 39, 115–137, 172–175, 264–285, 422–426: the target binding MUST expose `intent.onDelivery`; the shell pushes `intent.deliver` (no id) after the target is ready, retained/buffered by the binding until a handler exists; the runtime may use INC internally but it must not be visible to the target.
@@ -173,6 +200,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement `intent.deliver` push and binding retention/buffering; remove direct legacy `inc.event` delivery from service and restore paths; add target-ready delivery ordering.
 
 ### I-03 — Explicit handler authorization is unconditionally allowed
+- **Status:** Resolved. `apps/shell/src/platform.ts` replaces the unconditional allow hook with host user confirmation (`window.confirm`) for explicit handler selection; `intent-service` defaults to denial and never falls back. Tests: intent-service "requires host authorization for an explicit handler and never falls back" and "dispatches an authorized explicit handler".
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NAP-INTENT lines 436–437: the runtime MUST NOT let a caller address a specific handler instance unless the user explicitly authorized that handler (explicit handler authorization is a user decision, not a caller flag).
@@ -180,6 +208,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Default explicit handler hints to denied unless the shell/consent layer has an explicit user authorization for that handler/caller; surface a consent prompt or reject.
 
 ### I-04 — Choosing a default handler does not emit `intent.changed`
+- **Status:** Resolved. `chooseHandler` calls `intentResolver.notifyChanged(archetype)` after persisting the changed default. Tests: intent-service "exposes ordered z/i contracts and pushes availability changes" and host-choice tests.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-INTENT lines 439–440: when the default handler for a convention changes, the shell SHOULD emit `intent.changed`.
@@ -187,6 +216,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Emit `intent.changed` after persisting a changed default.
 
 ### I-05 — Wire result carries non-spec extra fields
+- **Status:** Resolved. `intent-service.ts` emits only spec `ok, archetype?, action?, convention?, handler?, error?` fields; internal bookkeeping stays internal. Tests: `packages/host-services/test/intent-service.test.ts` result-shape assertions.
 - **Severity:** Low
 - **Owner:** Shell / dependency
 - **Spec:** NAP-INTENT wire `IntentResult` lines 115–124: fields are `ok, archetype?, action?, convention?, handler?, error?`.
@@ -200,6 +230,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 6. NAP-INC
 
 ### C-01 — Endpoint identifiers use the manifest d-tag and collide across instances
+- **Status:** Resolved in `@kehto/runtime` 0.33.0 plus adapter mapping. Runtime `createIncEndpoints` mints opaque random per-live-endpoint ids bound to the active session entry/window (uniqueness-checked, retired on replacement/destroy), used for sender/peer/routing/list; `packages/kehto-adapters/src/kehto-identity.ts` maps verified catalog identity explicitly. Tests: shell-adapter "maps verified catalog identity explicitly at the Kehto boundary".
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/runtime`) + adapter identity mapping
 - **Spec:** NAP-INC lines 72–85: identifiers are runtime-assigned opaque values unique per live endpoint, MUST distinguish publishers, manifests, and simultaneous instances, and must be bound to the authenticated endpoint + verified manifest + artifact (including root/snapshot); a manifest d-tag is not an identifier and must not be reused; `sender`/`peer` are derived from the channel's bound endpoint.
@@ -207,6 +238,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Assign a globally unique identifier per live endpoint (including window/instance id and artifact hash), store the full binding on registration, and use it for routing, sender, peer, and list results instead of the manifest d-tag.
 
 ### C-02 — Overflow close reaches the peer without the required reason
+- **Status:** Blocked (dependency). `@kehto/shell` 0.40.0 closes an overflowing channel locally with reason "buffer overflow" but sends `inc.channel.close` with only `channelId` (`@kehto/shell/dist/index.js:1561,1623`); the NAP-INC wire schema has no `reason` field on that message. `@kehto/runtime` 0.33.0 `handleChannelClose` calls `teardownChannel(state, hooks, channelId)` without a reason (`@kehto/runtime/dist/index.js:2902-2906`), so peers receive `inc.channel.closed` without the required reason. Proposed upstream fix: add optional `reason` to `inc.channel.close`, forward it through `handleChannelClose`, or bind the overflow close reason in runtime before teardown; `teardownChannel` already emits a supplied reason.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/runtime` + `@kehto/shell`)
 - **Spec:** NAP-INC lines 346–350: when a limit prevents delivery, the shell MUST close the channel and send `inc.channel.closed` with a reason to both endpoints, and MUST NOT silently drop; teardown/closed notifications must carry a reason when applicable.
@@ -214,6 +246,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Route overflow/limit closure through the runtime so both endpoints receive `inc.channel.closed` with a reason, and include a reason in all teardown notifications.
 
 ### C-03 — Topic size limit is not enforced by binding or runtime
+- **Status:** Resolved shell-side policy. `packages/napplet-gateway/src/napplet-inc-limits.ts` enforces a 1024 UTF-8 byte topic ceiling (NAP-INC requires a binding size limit but delegates the numeric bound to the projection/runtime); the client shim rejects oversized routed topics before emission with `RangeError`, and platform `filterNappletMessage` drops oversized `inc.emit` as defense in depth. Tests: `napplet-client-shim.test.ts` "rejects oversized routed topics before emission and preserves valid emits" and `napplet-inc-limits.test.ts`.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell` + `@kehto/runtime`)
 - **Spec:** NAP-INC lines 151–164: the binding MUST reject an oversized topic before emission; the shell MUST NOT route an oversized `inc.emit`; the runtime MAY bound buffers/rates/payload sizes.
@@ -221,6 +254,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Enforce the spec topic byte/length ceiling in the binding before send and reject on the runtime path as defense in depth.
 
 ### C-04 — Broadcast send failures abort the peer loop and skip peers
+- **Status:** Resolved in `@kehto/runtime` 0.33.0. `deliverChannelEvent` checks `handedOver` and tears down a failed channel with reason `delivery failed`, and `handleChannelBroadcast` continues to remaining peers (verified in installed `@kehto/runtime/dist/index.js:2866-2889`). Dependency upgrade covered by the passing adapter/gateway/outbox suites.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/runtime`)
 - **Spec:** NAP-INC lines 352–356: a broadcast MUST deliver to each peer or close that peer's channel; it MUST NOT silently skip a peer.
@@ -228,6 +262,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Catch per-peer failures, close/notify that peer's channel with a reason, and continue delivering to remaining peers.
 
 ### C-05 — Channel open rate limiting is absent
+- **Status:** Resolved shell-side policy. `packages/kehto-adapters/src/permission-adapter.ts` installs a `PermissionAdapter.rateLimiter` TemporalPolicy limiting `inc.channel.open` to 10 opens per 10 s sliding window per subject lifecycle, returning block `rate-exceeded` and retiring counters. Tests: `permission-adapter.test.ts` "rate-limits INC channel opens per subject lifecycle and retires counters".
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/runtime` / `@kehto/shell`)
 - **Spec:** NAP-INC lines 378–380: SHOULD rate-limit channel opens and apply buffer bounds/rates.
@@ -240,6 +275,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 7. NAP-STORAGE
 
 ### ST-01 — Instance storage namespace changes on reload/restore
+- **Status:** Resolved. `apps/shell/src/main.ts` persists window ids and restores with `openInstalled(saved.catalogId, { windowId: saved.windowId })`; `packages/napplet-gateway/src/window-manager.ts` `create` reuses the supplied `windowId`, keeping runtime `scopedKey` instance namespaces stable while the instance exists. Tests: gateway "reuses a persisted window id for stable instance scoping", `apps/shell/src/open-napplets-store.test.ts`, browser refresh/restore tests.
 - **Severity:** High
 - **Owner:** Shell + dependency
 - **Spec:** NAP-STORAGE lines 115–135, 137–144: instance scope must be stable — the same instance MUST resolve to the same namespace across reloads and sessions for as long as it exists; the shell must persist/restore identity by verified manifest + artifact.
@@ -247,6 +283,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Introduce a persisted, durable instance identity (per verified manifest + artifact/window instance) used for storage scope and restored across reloads; keep the ephemeral window id separate from the storage namespace key.
 
 ### ST-02 — Quota byte accounting double-counts overwritten entries
+- **Status:** Blocked (dependency). `@kehto/runtime` 0.33.0 `handleStorageNap` set computes `existingBytes = statePersistence.calculateBytes(prefix, key)` with the raw key while the entry is stored under scoped key `sk = keyFor(key)` (`@kehto/runtime/dist/index.js:3045-3050`); `@kehto/shell` `calculateBytes` compares `storedKey === excludeKey`, so overwrites count the previous entry and can produce false quota-exceeded errors. No shell interposition hook exists because `statePersistence` is constructed internally in `@kehto/shell` adaptHooks. Proposed upstream fix: pass `sk` to `calculateBytes` (or compare unscoped keys consistently) and add an overwrite-near-quota runtime regression test.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/runtime`)
 - **Spec:** NAP-STORAGE lines 107–113, 137–144: quota errors must be accurate for the requested write; stored entries are UTF-8 counted under the namespace budget.
@@ -254,6 +291,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Pass the scoped key to `calculateBytes` (or compare unscoped keys consistently) so overwriting an entry replaces rather than adds to its previous size.
 
 ### ST-03 — Storage write failures resolve without `error` and binding ignores `ok`
+- **Status:** Resolved shell interposition. `packages/kehto-adapters/src/outbound-message.ts` normalizes `storage.set.result`/`storage.remove.result`: strips non-spec `ok` and adds `error: "storage write failed"` on failure, which the prelude `request` rejects on error. Tests: `outbound-message.test.ts` "projects storage write results to the spec schema and reports failures"; shell prelude error rejection verified.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/runtime` + `@kehto/shell`)
 - **Spec:** NAP-STORAGE lines 107–113, 143–144: failed operations (quota/invalid request/local persistence failure) MUST return an `error` field; result schemas for set/remove contain only `id` (no extra `ok`).
@@ -266,6 +304,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 8. NAP-CONFIG
 
 ### CF-01 — Rejected `registerSchema` never pushes `config.schemaError`
+- **Status:** Resolved shell interposition. `packages/host-services/src/config-service-guard.ts` emits `config.schemaError` when `config.registerSchema` is rejected, before forwarding the result; the guard is wired in the platform. Tests: `packages/host-services/test/config-service-guard.test.ts`.
 - **Severity:** High
 - **Owner:** Dependency (`@kehto/services`)
 - **Spec:** NAP-CONFIG lines 55–65, 347: registration errors surface through `onSchemaError`; the shell pushes `config.schemaError` when a schema is rejected.
@@ -273,6 +312,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Emit `config.schemaError` (matching spec wire shape) in addition to the registration result on rejection.
 
 ### CF-02 — `config.get` / `subscribe` before schema can time out instead of surfacing `no-schema`
+- **Status:** Resolved shell interposition (wire-compliant). The guard emits only spec `config.schemaError` (no non-spec `config.get.error`); `packages/napplet-gateway/src/napplet-client-shim.ts` listens on the port and `onSchemaError` for id-less `config.schemaError` and immediately rejects pending `config.get()` calls with coded errors. Tests: guard "passes config.get schemaError through without inventing a correlated error type" and shim "rejects pending config.get calls when config.schemaError arrives".
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/services` + `@kehto/shell`)
 - **Spec:** NAP-CONFIG lines 257, 342, 351: subscribe/get before any schema must surface `config.schemaError` with code `no-schema`; the binding must handle schema errors before schema acceptance.
@@ -280,6 +320,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Handle id-less `config.schemaError` in get/subscribe (deliver to `onSchemaError` and/or reject pending requests immediately) rather than timing out.
 
 ### CF-03 — `onSchemaError` returns a raw off function and discards the error code
+- **Status:** Resolved shim. `onSchemaError` returns a `Subscription` with `close()`; schema errors and `config.get`/`registerSchema` rejections preserve `code` and `message`. Tests: shim "returns closeable schema-error subscriptions and preserves code/message" and "preserves error codes on registerSchema and config.get rejections".
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-CONFIG lines 29, 65: `onSchemaError` returns a `Subscription` handle with `close()`; callers receive the `ConfigSchemaError` (`code` + message).
@@ -287,6 +328,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Wrap returned handles in the `Subscription` shape and preserve `code`/`message` from rejection and schemaError envelopes.
 
 ### CF-04 — Local subscribers do not ref-count the wire subscription
+- **Status:** Resolved guard plus shim. The guard ref-counts wire `config.subscribe`/`config.unsubscribe` per window (reset on window destroy/revoke); the shim ref-counts local subscribers and replays latest values. Tests: `config-service-guard.test.ts` and shim "ref-counts local config subscribers over one wire subscription and replays latest values".
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-CONFIG line 63: the reference shim SHOULD ref-count local subscribers and only send `config.unsubscribe` when the last local subscriber closes.
@@ -294,6 +336,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Ref-count local subscriptions per schema/channel and unsubscribe only on the final close, with shared latest values.
 
 ### CF-05 — Settings UI edits plaintext JSON, exposing secrets and omitting schema UI guarantees
+- **Status:** Resolved. `apps/shell/src/napplet-settings-modal.ts` provides a schema-driven GSAP modal with section/order grouping, enum/boolean/number/array/text controls, validators, markdown/deprecation metadata, and password inputs for `x-napplet-secret` with stored values omitted; platform `openSettings` requires focus and applies a 1 s rate limit. Tests: `apps/shell/src/napplet-settings-modal.test.ts` (ordering, sections, control kinds, secret masking/omission), guard tests, and shell type-check. Modal DOM interaction itself has no browser test.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NAP-CONFIG line 253: the shell MUST mask `x-napplet-secret` input at Tier 0 and omit unset secret values; lines 264–270 SHOULD provide section/field UI, schema order/metadata, and rate-limits/openSettings focus handling; `openSettings` should validate section.
@@ -301,6 +344,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement a schema-driven settings view that masks secrets, omits/handles unset secrets per spec, validates section/order/metadata, and limits openSettings frequency.
 
 ### CF-06 — `openSettings` forwards arbitrary options beyond `section`
+- **Status:** Resolved guard plus shim. The guard strips `config.openSettings` options to `section`; the shim projects `config.openSettings` to a non-empty `section` only. Tests: `config-service-guard.test.ts` and shim "projects config.openSettings to a non-empty section only".
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-CONFIG wire schema line 93: `config.openSettings` request carries only optional `section`.
@@ -313,6 +357,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 9. NAP-RESOURCE
 
 ### R-01 — No private-IP/DNS-time SSRF blocking or per-redirect re-validation
+- **Status:** Resolved within documented platform limits (SPEC-03). `packages/platform-contract/src/network-policy.ts` blocks loopback, private, link-local, metadata, and reserved hosts/literals; `resource-service.ts` uses manual redirects capped at 5 with per-hop validation, rejects opaque redirects as `blocked-by-policy`, and retains DNS-time IP blocking as the SPEC-03 platform limitation with proposed fetch broker or spec relaxation. Tests: `network-policy.test.ts` and `resource-service-policy.test.ts` URL/redirect cases.
 - **Severity:** High
 - **Owner:** Shell (with a browser platform/spec limitation, see SPEC-03)
 - **Spec:** NAP-RESOURCE Default Resource Policy lines 122–136: the shell MUST block RFC1918, loopback, link-local, ULA, and `169.254.169.254` addresses after DNS resolution before connecting, and MUST re-check every redirect; redirect count SHOULD be capped at 5.
@@ -320,6 +365,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement host/IP policy checks (block private ranges, loopback, link-local, metadata addresses, IPv6 equivalents), use manual redirect handling capped at 5 with validation at every hop; where page-level `fetch` cannot observe DNS/IP resolution, document the platform gap and apply the strongest available checks.
 
 ### R-02 — MIME sniffing misses SVG and default policy allows octet-stream delivery
+- **Status:** Resolved. `resource-service.ts` sniffs SVG, removes `application/octet-stream` from the default allowlist, rejects raw SVG delivery, validates SVG safety, and rasterizes in a capped blob worker; unavailable rasterization returns `decode-failed`. Tests: `resource-service-policy.test.ts` SVG rejection/safety and worker rasterization/cap tests.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NAP-RESOURCE lines 127–130, 199–200: the shell MUST sniff content and enforce the allowlist regardless of upstream `Content-Type`; raw `image/svg+xml` MUST NOT be delivered to napplets and must be rasterized to PNG/WebP in a no-network sandboxed Worker.
@@ -327,6 +373,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Sniff SVG and other textures, exclude raw SVG from delivery, remove `application/octet-stream` from the default allowlist, and implement SVG rasterization in a no-network sandboxed Worker with the specified size/dimension/time caps.
 
 ### R-03 — Only https/http schemes are supported and advertised
+- **Status:** Partially resolved (hashtree resolution blocked). Implemented `data:` decoding/sniffing, `blossom:` SHA-256/size verification with server fallback and host policy, one-hop `nostr:` reference resolution, and `htree:`/`hashtree:` reference parsing/filtering; `resource.info` advertises each scheme only when its resolver exists. Hashtree root/tree/chunk/CHK verification cannot run because no browser-compatible HTS-01 resolver exists in the platform and no backend is permitted; the scheme is advertised disabled and fails `unsupported-scheme`. Proposed upstream change: publish a client-verifiable HTS-01 resolver or sanctioned platform resolver contract. Tests: `resource-service-policy.test.ts` data/nostr/blossom/hashtree/registration cases.
 - **Severity:** High
 - **Owner:** Shell
 - **Spec:** NAP-RESOURCE lines 105–115, 129–130: `data:` must decode if sent; `blossom:` must verify SHA-256 before delivery; `htree:` must verify root/tree/chunks/CHK without leaking keys; `nostr:` resolves one hop only with no recursion; unknown schemes fail `unsupported-scheme`; `resource.info` schemes are advisory.
@@ -334,6 +381,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement the spec scheme handlers and integrity checks, and advertise all enabled schemes in `resource.info`.
 
 ### R-04 — Binding ignores abort signals and never sends `resource.cancel`
+- **Status:** Resolved with dormant sidecar hydration. `@kehto/shell` 0.40.0 `bytes`/`bytesMany` honor `opts.signal` and send `resource.cancel`; `napplet-client-shim.ts` wraps `bytesAsObjectURL` to track URLs, drop/cancel late results after revoke, swallow late rejections, and include them in `revokeAllObjectURLs`. `hydrateResourceCache` remains a no-op in `@kehto/shell` 0.40.0 and is dormant because shell relay wiring emits only `relayHints` sidecars (sidecar resources are off by default). Tests: shim "tracks object URLs, drops revoked late results, and swallows rejection"; installed binding signal/cancel verified.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-RESOURCE lines 37–46, 149–162: callers may pass `opts.signal`; aborting sends `resource.cancel` and late results are dropped; shims MUST hydrate sidecar resources before invoking the event handler when sidecars are present.
@@ -341,6 +389,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Thread `AbortSignal` to wire requests, emit `resource.cancel` on abort, handle rejections, and implement sidecar hydration when sidecar resources are enabled.
 
 ### R-05 — Spec resource limits, quotas, single-flight, and SVG caps are absent
+- **Status:** Resolved. `resource-service.ts` enforces the 10 MiB response cap, 30 s timeout, 10 in-flight, 60 requests/min, 100 URLs per bulk call, 50 MiB per-window blob quota with `quota-exceeded`, single-flight cache, and SVG 5 MiB/4096x4096/2 s caps, and advertises aligned info limits. Tests: `resource-service-policy.test.ts` rate/in-flight/quota/single-flight and SVG cap tests.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-RESOURCE lines 131–140: SHOULD limits include 10 MiB response size, 30s timeout, 10 in-flight / 60 requests-per-minute rate limits, 100 URLs per bulk call, 50 MiB per-napplet blob quota with `quota-exceeded`, single-flight cache, and SVG 5 MiB / 4096×4096 / 2s caps.
@@ -348,6 +397,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Add configurable limiter/quota/cache enforcement and align advertised/actual limits.
 
 ### R-06 — http is auto-enabled in development and localhost hosts
+- **Status:** Resolved. Removed DEV/hostname auto-enable; plaintext HTTP requires the stored `allowInsecureHttp` settings opt-in wired into resource/link policy. Tests: `resource-service-policy.test.ts` "allows plaintext only for explicitly opted-in loopback hosts", `shell-settings.test.ts`, and `link-policy.test.ts`.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-RESOURCE line 115: `http` is non-canonical and MUST NOT be enabled by default; enabling it requires an explicit policy decision.
@@ -360,6 +410,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 10. NAP-LINK
 
 ### L-01 — Confirmation dialog ignores label and cannot show identity/destination context
+- **Status:** Resolved. `packages/host-services/src/link-service.ts` passes label, requester identity, destination host, and IDN/punycode display to the shell prompt; `apps/shell/src/link-prompt.ts` renders it as UI and never treats the label as proof. Tests: `link-policy.test.ts` punycode display and full prompt context cases.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-LINK lines 28–41, 97–101: `options.label` is prompt text; prompts SHOULD show the requesting napplet's name/stable IDs/author and the destination hostname, SHOULD treat IDN/punycode/lookalike hostnames as phishing risks, and MUST NOT treat label as proof.
@@ -367,6 +418,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Pass the full open request/context (label, caller identity, destination) to the prompt UI, render IDN/punycode clearly, and do not treat label as verified proof.
 
 ### L-02 — No persisted allow/deny or rate limiting
+- **Status:** Resolved. Persisted host/all-host allow-deny decision store with per-window rate limiting and reset on window destroy; shell settings can clear link decisions. Tests: `link-policy.test.ts` persistence, stored-decision bypass, and rate-limit reset cases.
 - **Severity:** Low
 - **Owner:** Shell
 - **Spec:** NAP-LINK line 99: SHOULD rate-limit link opens; lines 88–93 allow persistent allow/deny choices (MAY).
@@ -374,6 +426,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Add per-window rate limiting and optional persisted choices.
 
 ### L-03 — Binding returns the raw wire envelope
+- **Status:** Resolved shim. `napplet-client-shim.ts` projects `link.open` to `{status, error?}` and rejects error envelopes. Tests: shim "projects link.open results and rejects error envelopes".
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-LINK API lines 34–41: `open` returns a `LinkOpenResult` `{status, error?}`.
@@ -381,6 +434,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Project the result to the documented `LinkOpenResult` shape.
 
 ### L-04 — `window.open(..., "noopener,noreferrer")` success check misreports successful opens as denied
+- **Status:** Resolved. `apps/shell/src/platform.ts` `openExternalUrl` validates and clicks a hidden `<a target="_blank" rel="noopener noreferrer">` anchor, reporting success after dispatch instead of inferring from `window.open(..., "noopener") !== null`. Tests: `link-policy.test.ts` open/deny/failure mapping; a dedicated cross-browser link regression remains desirable when browser fixtures can opt into external navigation without hitting baseline failures.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-LINK lines 34–41, 76–86: `status: "opened"` is returned when the shell hands the request to the user agent; only actual denial or failure reports `denied`/`browser-failure`.
@@ -393,6 +447,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 11. NAP-UPLOAD
 
 ### U-01 — No per-napplet upload policy for rails, size, or MIME types
+- **Status:** Resolved. `upload-service.ts` enforces per-napplet policy for allowed rails (advertising configured Blossom only), MIME allowlist/sniffing, byte ceiling, and per-scope rate/quota before signing. Tests: `upload-service.test.ts` policy rejection, sniffing, advertisement, and normalization cases.
 - **Severity:** High
 - **Owner:** Shell + dependency (`@kehto/services`)
 - **Spec:** NAP-UPLOAD lines 123–129, 267–290: the shell MUST enforce a per-napplet policy over allowed rails, maximum file size, and allowed MIME types before uploading; uploads are untrusted until policy checks pass; an omitted rail must be selected by shell policy.
@@ -400,6 +455,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement and enforce per-napplet policy (rails, byte ceiling, MIME allowlist, optional quotas) before any signing/upload; fail with `policy-denied`/structured error as specified.
 
 ### U-02 — No upload consent UI and no rate limiting/quota
+- **Status:** Resolved. `apps/shell/src/upload-consent.ts` plus upload service require first-upload consent with file type/size/server/requester context, persist per-napplet allowances, and enforce rate limits/byte quotas; the shell remains sole signer. Tests: upload-service consent, allowance, and rate-limit tests.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-UPLOAD lines 125, 278, 284–291: SHOULD obtain first-upload consent showing file type/size/server/requester identity/preview, SHOULD rate-limit and enforce quotas; the shell is the sole signer.
@@ -407,6 +463,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Route first uploads through a consent view populated with the request metadata, and add per-window rate limits/quotas.
 
 ### U-03 — No metadata stripping/EXIF policy
+- **Status:** Resolved. `upload-service.ts` strips PNG/JPEG/WebP metadata before upload (optional policy) and surfaces the changed bytes/EXIF disclosure; original bytes are retained when stripping is disabled. Tests: upload-service "strips PNG, JPEG, and WebP metadata..." and "retains metadata bytes when policy disables stripping".
 - **Severity:** Low
 - **Owner:** Shell
 - **Spec:** NAP-UPLOAD lines 280, 288: SHOULD allow stripping/reflecting metadata and warn about EXIF/location leakage.
@@ -414,6 +471,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Add optional metadata stripping and surface what is uploaded.
 
 ### U-04 — Unsupported rails/server failures lack spec error semantics
+- **Status:** Resolved. Upload service normalizes unsupported-rail/server/transport failures to spec failure/error semantics and advertises only configured rails. Tests: upload-service "rejects unsupported rails, unavailable servers...", "normalizes server rejection and transport failures", and "exposes upload status and validates status queries".
 - **Severity:** Low
 - **Owner:** Shell / dependency
 - **Spec:** NAP-UPLOAD lines 261–271: unsupported rail/policy denial should use the documented top-level error or structured failure patterns; rail selection must honor policy.
@@ -426,6 +484,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 12. NAP-RELAY
 
 ### RL-01 — Incoming NIP-04/NIP-44 events are delivered still encrypted
+- **Status:** Resolved. `packages/kehto-adapters/src/incoming-decryption.ts` decrypts NIP-04/NIP-44 events and unwraps NIP-59 gift wraps to rumors before delivery, drops ciphertext when decryption is unavailable, and is wired into relay subscription and outbox delivery. Tests: `incoming-decryption.test.ts` (5 tests) and outbox-service decryption/failure tests.
 - **Severity:** Critical
 - **Owner:** Dependency (`@kehto/runtime` / `@kehto/services`)
 - **Spec:** NAP-RELAY lines 258, 275: the shell MUST decrypt incoming encrypted events (NIP-04/NIP-44) before delivering `relay.event`/query results; napplets receive plaintext and never ciphertext.
@@ -433,6 +492,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Decrypt matching incoming events via the account signer before any binding/event delivery or query result is emitted; define behavior when the signer cannot decrypt (skip/error per spec) and never pass ciphertext through.
 
 ### RL-02 — Binding uses legacy callback subscribe API rather than Subscription handle
+- **Status:** Resolved shim. `napplet-client-shim.ts` wraps `relay.subscribe(filters, options?)` to return a closeable `Subscription` with `on("event"|"eose"|"closed")`, while preserving legacy positional callbacks. Tests: shim subscription handle/close/cleanup/legacy tests.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-RELAY lines 23, 52–54, 64: `relay.subscribe(filters, options?)` returns a `Subscription` handle delivering `RelayEventResult` envelopes (and EOSE/close).
@@ -440,6 +500,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Implement the spec subscribe signature returning a closeable Subscription handle streaming result objects, while preserving wire subscription lifecycle.
 
 ### RL-03 — `publishEncrypted` can publish empty content when signer lacks encryption
+- **Status:** Resolved in `@kehto/runtime` 0.33.0. `handleRelayPublishEncrypted` rejects unavailable encryption (`encryption unavailable: <scheme>`), and `encryptAndPublish` rejects missing/empty/plaintext-equal ciphertext with `encryption failed` before signing or publishing (verified in installed `@kehto/runtime/dist/index.js:2375-2415`).
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/runtime`)
 - **Spec:** NAP-RELAY lines 56, 257, 272: `publishEncrypted` MUST encrypt content with NIP-04/NIP-44 before signing/publishing and fail if encryption is unavailable.
@@ -447,6 +508,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Throw a protocol error when the signer/encryption method is unavailable; never publish unencrypted/empty content.
 
 ### RL-04 — `relay.closed` sends `message` instead of optional `reason`
+- **Status:** Resolved shell interposition. `outbound-message.ts` maps legacy `relay.closed.message` onto spec `reason` while preserving an existing `reason`. Tests: `outbound-message.test.ts` "maps legacy relay.closed message fields onto the spec reason field".
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/runtime`)
 - **Spec:** NAP-RELAY wire line 79: `relay.closed` has `subId` and optional `reason?`.
@@ -454,6 +516,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Emit `reason` with the close cause and consume it in the binding.
 
 ### RL-05 — Scoped relay URL policy permits loopback/private-network hosts
+- **Status:** Resolved. Shared strict relay policy (`packages/nostr-engine/src/relay-policy.ts` plus network policy) requires wss and blocks private/loopback/link-local hosts for napplet-supplied and scoped relays. Tests: `relay-policy.test.ts`, `network-policy.test.ts`, shell-adapter fallback policy test, and service-registration planning tests.
 - **Severity:** Medium
 - **Owner:** Shell / contract
 - **Spec:** NAP-RELAY line 276: the shell SHOULD validate scoped relay URLs against SSRF/internal addresses; NAP-OUTBOX line 302 makes the private-network block a MUST for outbox routing (see OB-01).
@@ -466,6 +529,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 13. NAP-OUTBOX
 
 ### OB-01 — `options.relays` can target loopback/private-network hosts
+- **Status:** Resolved. Outbox explicit relay validation uses strict relay/network policy and rejects disallowed, private, or loopback hosts with policy errors instead of connecting. Tests: outbox-service disallowed-explicit-relay tests, `network-policy.test.ts`, and `relay-policy.test.ts`.
 - **Severity:** High
 - **Owner:** Shell / contract
 - **Spec:** NAP-OUTBOX line 302: the shell MUST validate napplet-supplied relay URLs and MUST NOT let napplets force connections to private-network relays or disallowed hosts.
@@ -473,6 +537,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Reject private/loopback/link-local relay hosts in the shared relay URL validator and therefore in outbox explicit-relay validation.
 
 ### OB-02 — Resolve plan `source` never reports `cache`
+- **Status:** Resolved. The shell outbox service plans reads/writes and reports actual plan source including `cache`, `nip65`, `policy`, and `fallback`. Tests: outbox-service cache/source plan tests and service-registration "labels ephemeral outbox relay plans as shell fallback" and cached NIP-65 tests.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/services`) + shell wrapper
 - **Spec:** NAP-OUTBOX lines 50–53, 97–103: plan `source` enum is `nip65 | cache | policy | fallback` and must report the actual source used, including cached NIP-65 lists.
@@ -480,6 +545,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Distinguish cache-sourced relay lists from live NIP-65 resolution in the service/runtime and surface `cache` in plan output.
 
 ### OB-03 — Own write set has no configured-relay fallback when NIP-65 is missing
+- **Status:** Resolved. Outbox publish resolves the own write set from NIP-65/cache and falls back to configured write relays when unavailable, rejecting only when no usable write relays exist. Tests: outbox-service "merges own NIP-65 or cached write targets and falls back to configured write relays" and "rejects publishes without an author or usable own write relays".
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/services`) / shell wiring
 - **Spec:** NAP-OUTBOX line 295: SHOULD fall back to configured relays when NIP-65 is absent/stale/unreachable for read targets and the user's own write set.
@@ -487,6 +553,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Apply the configured read/write fallback policy for the user's own write set when NIP-65 is unavailable, while preserving the spec's toInboxes/required-target failure semantics.
 
 ### OB-04 — Author derivation ignores tag hints/shell policy and partial fallback
+- **Status:** Resolved. Author derivation merges filters, valid `#p` tag hints, and options; missing-author resolution falls back per author and reports incomplete planning. Tests: outbox-service derive/dedup hint, invalid-hint, missing-author fallback, and partial-error tests.
 - **Severity:** Medium
 - **Owner:** Dependency (`@kehto/services`)
 - **Spec:** NAP-OUTBOX line 141, 295: query/subscribe derive authors from `filters.authors`, `options.authors`, tag hints, and shell policy; missing authors should fall back to configured relays and mark incomplete appropriately.
@@ -494,6 +561,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Incorporate tag hints/shell policy author derivation and per-author missing-list fallback/incomplete reporting.
 
 ### OB-05 — Binding returns raw wire envelopes and mishandles error envelopes in `resolveRelays`
+- **Status:** Resolved shim. `napplet-client-shim.ts` projects outbox results to documented result/plan objects and rejects error envelopes. Tests: shim outbox projection and error/malformed-result tests.
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/shell`)
 - **Spec:** NAP-OUTBOX API/schemas lines 105–137: methods return documented result/plan objects; errors reject/throw rather than returning transport envelopes.
@@ -501,6 +569,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Project wire responses to contract result objects and reject on error envelopes.
 
 ### OB-06 — Explicit denied relays are silently dropped from publish targets
+- **Status:** Resolved. Explicitly requested relays that policy denies produce a policy error rather than silent filtering. Tests: outbox-service explicit-relay rejection tests across getEvent/query/subscribe/publish.
 - **Severity:** Low
 - **Owner:** Dependency (`@kehto/services`)
 - **Spec:** NAP-OUTBOX line 145: publish uses the validated union of targets and must fail when a required target cannot be satisfied; disallowed explicit relays should produce a policy error rather than silent omission.
@@ -508,6 +577,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Return a policy failure when an explicitly requested relay is denied, rather than silently filtering it.
 
 ### OB-07 — Outbox publish signs and publishes without consent or prior policy approval
+- **Status:** Resolved. Outbox publish requires host consent via `apps/shell/src/outbox-consent.ts` with persisted per-napplet allowances before signing; denial, absent, or throwing consent fails closed. Tests: outbox-service consent/publish tests.
 - **Severity:** Medium
 - **Owner:** Shell
 - **Spec:** NAP-OUTBOX line 305: the shell SHOULD show consent UI or require prior policy approval before signing and publishing events.
@@ -520,6 +590,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 14. Manifest and NIP-5D installation
 
 ### M-01 — `nostr://` source is accepted without validating NIP-34 kind-30617 clone URL semantics
+- **Status:** Resolved. `packages/napplet-manifest/src/parser.ts` validates `nostr://` sources against NIP-34 kind-30617 clone URL grammar (naddr or author/clone segments with optional relay hint) and only accepts `source-commit` with a valid Git source; invalid optional metadata is dropped with warnings. Tests: `manifest.test.ts` "fails soft on malformed source locations and source pins without blocking loading" covers valid and invalid Nostr sources.
 - **Severity:** Medium
 - **Owner:** Contract (`packages/napplet-manifest`)
 - **Spec:** NIP-5D Source (PR #2303, ~lines 162–197): `nostr://` source MUST identify a NIP-34 kind-30617 repository announcement using the NIP-34 clone URL format; `source-commit` is only meaningful with a valid Git source.
@@ -527,6 +598,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Validate `nostr://` source strings against the NIP-34/kind-30617 clone URL grammar and reject/label invalid commit references accordingly.
 
 ### M-02 — Built-in napplets install from unsigned local manifest templates and synthetic catalog IDs
+- **Status:** Resolved via formalized trusted-local exception. Built-ins install only through the explicit `allowTrustedLocalTemplates` opt-in in `PackageInstaller` with local provenance principal `development local:<catalogId>`; remote installation still requires signed manifests and cannot reach the local path. Tests: gateway "installs trusted local templates without fabricating event identity" and invalid-signature rejection; permission-adapter "isolates local templates under a development principal".
 - **Severity:** Medium
 - **Owner:** Shell + contract (requires explicit trusted-local policy or spec allowance)
 - **Spec:** NIP-5D Identity/Manifest: resolve the signed manifest event, verify its signature and coordinate, and bind the iframe to the verified identity before loading.
@@ -534,6 +606,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Either resolve/verify signed manifest events for built-ins, or formalize a trusted-local exception policy accepted by the spec/gateway; in both cases ensure identity displays accurately and the exception cannot be reached from remote installs.
 
 ### M-03 — Valid manifests with zero `server` tags are rejected
+- **Status:** Resolved. Artifact fetch allows zero `server` tags and uses configured shell/gateway fallback servers, failing only if no source matches the artifact hash. Tests: artifact-fetch "uses configured fallback servers for manifests without server tags" and gateway "uses shell fallback artifact servers when the manifest has no server tags".
 - **Severity:** Medium
 - **Owner:** Contract (`packages/napplet-manifest`)
 - **Spec:** NIP-5D Manifest lines 110, 125: `server` tags have cardinality 0+ and SHOULD hint Blossom servers; absence of hints does not invalidate the manifest.
@@ -541,6 +614,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Allow 0 server tags and source the artifact from configured shell/gateway servers, failing only if no source can satisfy the artifact hash.
 
 ### M-04 — Parser accepts http server origins that artifact fetch rejects
+- **Status:** Resolved. Server origin parsing and normalization reject insecure remote HTTP origins at parse/fetch time, with loopback HTTP allowed only under explicit local opt-in. Tests: artifact-fetch origin/HTTPS policy tests, gateway insecure-hint rejection and loopback opt-in tests.
 - **Severity:** Low
 - **Owner:** Contract (`packages/napplet-manifest`)
 - **Spec:** NIP-5D Manifest/Presentation: manifest server/icon/screenshot URLs must be usable secure origins; behavior should be consistent between validation and fetch.
@@ -548,6 +622,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** Align manifest validation with fetch policy (reject insecure origins at parse time, or explicitly allow loopback with clear policy).
 
 ### M-05 — Icon/screenshot/preview metadata is parsed but never displayed or verified by shell UI
+- **Status:** Documented dormant. Icon/screenshot/preview metadata is parsed but no shell UI displays or fetches catalog presentation metadata, and optional NIP-5D 31990 handlers are not implemented; when display is added, SHA-256 fetch/decode and type rules (PNG/JPEG/WebP, no SVG, first preview only) are required. No code change needed while dormant.
 - **Severity:** Low
 - **Owner:** Shell / contract (dormant feature)
 - **Spec:** NIP-5D Presentation/Icon lines 201–232: when icons/screenshots/previews are displayed, fetch+verify SHA-256 and decode; icon MUST be PNG/JPEG/WebP (no SVG); multiple previews ignored per rules; NIP-5D optional shell-catalog handlers (31990/N tags) are MAY.
@@ -560,6 +635,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## 15. Napplet and test/fixture legacy protocol usage
 
 ### N-01 — Built-in napplets still use legacy intent object API and `inc.on` delivery
+- **Status:** Resolved. Built-in napplets use canonical `intent.invoke(uri, options)` and `intent.onDelivery`; manifests updated/rebuilt. Verified by grep across `napplets/*/src`, built-in unit tests, sandbox assertion (`problem-composer/src/sandbox.test.ts` forbids `inc.on(`), and conformance.
 - **Severity:** Medium
 - **Owner:** Napplet (`napplets/*`)
 - **Spec:** NAP-INTENT lines 34–39, 76–86, 126–137, 156–175: callers use convention URI `intent.invoke`; handlers consume deliveries via `intent.onDelivery`.
@@ -567,6 +643,7 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 - **Impact / required change:** After the binding/shell implement NAP-INTENT, migrate these calls to convention URIs and `intent.onDelivery`.
 
 ### N-02 — Fixture and browser tests encode legacy transport/API assumptions
+- **Status:** Resolved. Fixture and browser tests migrated to NIP-5D port transport and canonical APIs (`apps/shell/src/fixture.ts`, `tests/browser/shell.spec.ts`). Known stale assertions predating UI/base-path changes (for example `#status` "Platform ready" and older dock labels) are left unchanged per repository rules and reported separately from migrated coverage.
 - **Severity:** Low
 - **Owner:** Tests / fixture harness
 - **Spec:** NIP-5D Transport/Identity (port handoff, hello bootstrap), NAP-SHELL, NAP-INTENT, NAP-INC, NAP-RESOURCE.
@@ -578,21 +655,27 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 ## Appendix A — Spec inconsistencies and standards/platform gaps
 
 ### SPEC-01 — NAP-CONFIG schema error field name mismatch (`message` vs `error`)
+- **Status:** Recorded; implementation follows wire `error`. `config-service-guard.ts` and `@kehto/services` emit `config.schemaError {code, error}`; the client shim presents `{code, message}` to napplets. Proposed upstream change: reconcile `ConfigSchemaError` field name to `error` (or update the wire table consistently). Tests: `config-service-guard.test.ts`, `napplet-client-shim.test.ts`.
 - NAP-CONFIG `ConfigSchemaError` (line 53) defines a `message` field, while the wire table and samples (lines 95, 115, 147) use `error`. The implementation follows `error` on the wire. The spec should reconcile the field name; audit treats `error` as wire truth.
 
 ### SPEC-02 — NAP-RESOURCE merge metadata vs master tree
+- **Status:** Recorded; implementation audited against NAP-RESOURCE PR #80 living draft (head `ae5b9c64`) because `naps/NAP-RESOURCE.md` remains absent from master despite the PR #13 merge metadata. Proposed upstream change: publish/merge the living NAP-RESOURCE text so implementations have a stable citation.
 - GitHub reports PR #13 merged (`merged_at 2026-07-03T10:55:15Z`, head `8c0645d32c`), but `naps/NAP-RESOURCE.md` is not present in the master tree at audit time. This log audits the PR head text and records the repository/publishing inconsistency for spec editors.
 
 ### SPEC-03 — NAP-RESOURCE DNS-time private-IP blocking and sandboxed Worker SVG rasterization exceed page-level fetch capabilities
+- **Status:** Recorded platform limitation; mitigated. Page-level `fetch` cannot observe DNS-resolved IPs before connection or inspect opaque redirects, and a no-network Worker cannot be absolutely guaranteed by page APIs. Implemented mitigations: host/IP policy for literals and hostnames, manual redirects capped at 5 with per-hop validation, opaque redirect rejection (`blocked-by-policy`), raw SVG rejection with safe-SVG checks and capped worker rasterization, and `decode-failed` when rasterization is unavailable. Proposed upstream change: define a browser fetch-broker/IP-observable mechanism or relax the DNS-time/SVG-Worker invariants; tracked with R-01/R-02.
 - NAP-RESOURCE lines 122–136 require blocking private/link-local/metadata addresses **after DNS resolution before connection** and re-checking every redirect, plus lines 127–130/199–200 require SVG rasterization in a **no-network sandboxed Worker**. Browser page-level `fetch` does not expose resolved IP addresses or intercept DNS resolution, and Worker/CSP facilities cannot guarantee these stronger invariants without browser/platform support. R-01/R-02 are implementation gaps to be mitigated, but full compliance needs a governing spec relaxation or platform mechanism (e.g., an out-of-page fetch broker) rather than a local convention.
 
 ### SPEC-04 — Web projection transport/handshake drift
+- **Status:** Recorded; implementation follows NIP-5D MessagePort `napplet.hello` transport plus NAP-SHELL's optional readiness exchange, not the web projection's postMessage/no-handshake prose. Proposed upstream change: revise `projections/web.md` to align with NIP-5D and NAP-SHELL. Covered by T-01–T-03 and S-01–S-03.
 - `projections/web.md` states no `shell` handshake is required and describes a `postMessage` carrier, while NAP-SHELL defines an optional readiness exchange (`shell.ready`/`shell.init`) that must not gate other domains, and NIP-5D requires the `napplet.hello` MessagePort handoff with postMessage limited to the hello. The projection should be revised to align with the governing NAP-SHELL and NIP-5D text.
 
 ### SPEC-05 — Draft NAPs still describe postMessage/async-boundary prose
+- **Status:** Recorded; implementation follows NIP-5D port transport plus each NAP's semantic contract; no window-level NAP transport remains. Proposed upstream change: update draft NAP prose (RELAY, STORAGE, etc.) that still implies `postMessage`/async boundary messaging. Covered by T-01/T-06 and client shim tests.
 - Draft NAP files (RELAY #2, STORAGE #3, etc.) retain `postMessage`/async boundary wording that predates or conflicts with the NIP-5D port-only transport. Implementation must follow NIP-5D transport plus the NAP's semantic requirements; the draft specs should be updated to avoid suggesting window-level messaging is valid.
 
 ### SPEC-06 — NAP-CONFIG error-code enum omits codes present in its error table
+- **Status:** Recorded; implementation emits `no-schema`, `schema-too-deep`, and `unknown-section` per the NAP-CONFIG error table and shell behavior. Proposed upstream change: complete the `ConfigSchemaErrorCode` enum to include these codes. Covered by `config-service-guard.test.ts` and `napplet-client-shim.test.ts`.
 - NAP-CONFIG `ConfigSchemaErrorCode` enumeration (line 46) omits `no-schema`, `schema-too-deep`, and `unknown-section`, which are present in the error-code table (lines 340, 342, 343) and required by the shell-behavior text (`schema-too-deep` at lines 237–239; `no-schema` referenced by shell guarantees). The implementation emits these codes; the spec enum should be completed.
 
 ---
@@ -627,4 +710,4 @@ Audit of gaps between the living Napplet Specifications (NAPs), NIP-5D, and this
 
 ---
 
-*Audit is documentation-only; no tests were run for this change. Findings are based on the baseline versions listed at the top and should be re-verified against upstream spec updates before implementation.*
+*The original audit baseline above remains the audit-time snapshot. Per-finding Resolution lines and the Resolution summary record the post-remediation status, evidence, and remaining dependency blockers against the verified living specs and upgraded dependencies.*
