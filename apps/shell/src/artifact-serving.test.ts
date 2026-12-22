@@ -16,7 +16,7 @@ afterEach(async () => {
   http = undefined;
 });
 
-const start = async (root: string) => {
+const start = async (root: string, options?: Parameters<typeof builtInNapplets>[1]) => {
   mkdirSync(join(root, "app"), { recursive: true });
   writeFileSync(join(root, "app", "index.html"), "<html></html>");
   server = await createServer({
@@ -24,7 +24,7 @@ const start = async (root: string) => {
     root: join(root, "app"),
     logLevel: "silent",
     server: { middlewareMode: true },
-    plugins: [builtInNapplets(root)]
+    plugins: [builtInNapplets(root, options)]
   });
   const instance = server;
   http = createHttpServer(instance.middlewares);
@@ -51,6 +51,46 @@ it("serves the bytes currently on disk, never a cached copy", async () => {
   writeBuiltInNapplet(root, "alpha", { body: "<html>second</html>" });
   const second = await get(origin, "/napplets.dev/alpha/index.html");
   expect(second.body).toBe("<html>second</html>");
+});
+
+it("waits through a Napplet rebuild instead of failing registry or artifact requests", async () => {
+  const root = mkdtempSync(join(tmpdir(), "artifact-serving-"));
+  const fixture = writeBuiltInNapplet(root, "alpha", { body: "<html>first</html>", sourceMtime: 1_000, artifactMtime: 2_000 });
+  const { origin } = await start(root);
+  writeFileSync(fixture.artifactPath, "<html>partial</html>");
+  const repair = setTimeout(() => {
+    writeBuiltInNapplet(root, "alpha", { body: "<html>rebuilt</html>", sourceMtime: 1_000, artifactMtime: 3_000 });
+  }, 40);
+  try {
+    const registry = await get(origin, "/napplets.dev.json");
+    expect(registry.status).toBe(200);
+    expect(JSON.parse(registry.body).napplets[0].dTag).toBe("alpha");
+    const artifact = await get(origin, "/napplets.dev/alpha/index.html");
+    expect(artifact.status).toBe(200);
+    expect(artifact.body).toBe("<html>rebuilt</html>");
+  } finally {
+    clearTimeout(repair);
+  }
+});
+
+it("returns a retryable 503 while Napplet artifacts are inconsistent", async () => {
+  const root = mkdtempSync(join(tmpdir(), "artifact-serving-"));
+  const fixture = writeBuiltInNapplet(root, "alpha", { body: "<html>first</html>", sourceMtime: 1_000, artifactMtime: 2_000 });
+  const { origin } = await start(root, { retryWindowMs: 0 });
+  writeFileSync(fixture.artifactPath, "<html>partial</html>");
+
+  const registry = await get(origin, "/napplets.dev.json");
+  expect(registry.status).toBe(503);
+  expect(registry.header("retry-after")).toBe("1");
+  expect(JSON.parse(registry.body)).toMatchObject({ error: "napplet-artifacts-rebuilding" });
+  const artifact = await get(origin, "/napplets.dev/alpha/index.html");
+  expect(artifact.status).toBe(503);
+  expect(artifact.body).not.toContain("<html>partial</html>");
+
+  writeBuiltInNapplet(root, "alpha", { body: "<html>repaired</html>", sourceMtime: 1_000, artifactMtime: 3_000 });
+  const recovered = await get(origin, "/napplets.dev/alpha/index.html");
+  expect(recovered.status).toBe(200);
+  expect(recovered.body).toBe("<html>repaired</html>");
 });
 
 it("republishes the single artifact hash whenever the artifact changes", async () => {

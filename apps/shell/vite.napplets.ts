@@ -208,18 +208,43 @@ export const nappletRegistryJson = (napplets: readonly BuiltInNapplet[], base: s
   }))
 }, null, 2);
 
+const isStaleNapplet = (napplet: BuiltInNapplet): boolean => {
+  const source = newestMtime(resolve(napplet.dist, "..", "src"));
+  const artifact = newestMtime(napplet.dist);
+  return source > 0 && artifact > 0 && source > artifact;
+};
+
 export function staleNapplets(repositoryRoot: string): string[] {
-  return discoverBuiltInNapplets(repositoryRoot).filter((napplet) => {
-    const source = newestMtime(resolve(napplet.dist, "..", "src"));
-    const artifact = newestMtime(napplet.dist);
-    return source > 0 && artifact > 0 && source > artifact;
-  }).map((napplet) => napplet.name);
+  return discoverBuiltInNapplets(repositoryRoot).filter(isStaleNapplet).map((napplet) => napplet.name);
 }
 
 const newestMtime = (root: string): number => {
   if (!existsSync(root)) return 0;
   return walk(root).reduce((newest, path) => Math.max(newest, statSync(join(root, path)).mtimeMs), 0);
 };
+
+export const DEV_ARTIFACT_RETRY_WINDOW_MS = 1_000;
+const DEV_ARTIFACT_RETRY_INTERVAL_MS = 25;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+/* A Napplet watcher rewrites dist/index.html and .nip5a-manifest.json separately.
+   During that window the artifact and sidecar can disagree. Keep retrying briefly so
+   development requests wait for the rebuild instead of failing or crashing the shell. */
+export async function retryDevArtifactRead<T>(
+  read: () => T,
+  retryWindowMs = DEV_ARTIFACT_RETRY_WINDOW_MS
+): Promise<T> {
+  const deadline = Date.now() + retryWindowMs;
+  for (;;) {
+    try {
+      return read();
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await sleep(DEV_ARTIFACT_RETRY_INTERVAL_MS);
+    }
+  }
+}
 
 /* Chokidar 4 has no glob support, so each dist directory is registered by path.
    Registration repeats whenever the registry is read, which picks up Napplets built after startup.
@@ -233,15 +258,23 @@ const realPath = (path: string): string => {
   return existsSync(path) ? realpathSync(path) : resolve(path);
 };
 
-const watchNappletArtifacts = (server: ViteDevServer, repositoryRoot: string): void => {
+const recordNappletArtifacts = (server: ViteDevServer, napplets: readonly BuiltInNapplet[]): void => {
   let inventory = artifactWatchers.get(server);
   if (!inventory) {
     inventory = new Set<string>();
     artifactWatchers.set(server, inventory);
   }
-  for (const napplet of discoverBuiltInNapplets(repositoryRoot)) {
+  for (const napplet of napplets) {
     inventory.add(realPath(join(napplet.dist, "index.html")));
     server.watcher.add(napplet.dist);
+  }
+};
+
+const watchNappletArtifacts = (server: ViteDevServer, repositoryRoot: string): void => {
+  try {
+    recordNappletArtifacts(server, discoverBuiltInNapplets(repositoryRoot));
+  } catch {
+    // Watchers already registered stay active, and later reads register new artifacts.
   }
 };
 
@@ -274,59 +307,95 @@ export function packagedRegistryDrift(repositoryRoot: string, outDir: string, ba
   return `${packagedPath} packages different Napplet artifacts than napplets/*/dist — rebuild the shell`;
 }
 
-export function builtInNapplets(repositoryRoot: string): Plugin {
+export interface BuiltInNappletsOptions {
+  readonly retryWindowMs?: number;
+}
+
+export function builtInNapplets(repositoryRoot: string, options: BuiltInNappletsOptions = {}): Plugin {
   let base = "/";
   let outDir = "dist";
+  const retryWindowMs = options.retryWindowMs ?? DEV_ARTIFACT_RETRY_WINDOW_MS;
   const serve = (server: ViteDevServer): void => {
     watchNappletArtifacts(server, repositoryRoot);
     reloadOnArtifactChange(server, repositoryRoot);
-    server.middlewares.use((request, response, next) => {
-      const pathname = new URL(request.url ?? "/", "http://vite.local").pathname;
-      const registryPath = `${base}napplets.dev.json`.replace(/\/+/g, "/");
-      const artifactBase = `${base}napplets.dev/`.replace(/\/+/g, "/");
-      const napplets = discoverBuiltInNapplets(repositoryRoot);
-      watchNappletArtifacts(server, repositoryRoot);
-      if (pathname === registryPath) {
-        const stale = staleNapplets(repositoryRoot);
-        if (stale.length > 0) {
-          const message = `Napplet dist is older than src: ${stale.join(", ")}. Rebuild stale Napplet artifacts before loading the shell.`;
-          server.config.logger.error(message);
+    server.middlewares.use(async (request, response, next) => {
+      try {
+        const pathname = new URL(request.url ?? "/", "http://vite.local").pathname;
+        const registryPath = `${base}napplets.dev.json`.replace(/\/+/g, "/");
+        const artifactBase = `${base}napplets.dev/`.replace(/\/+/g, "/");
+        const isRegistry = pathname === registryPath;
+        if (!isRegistry && !pathname.startsWith(artifactBase)) { next(); return; }
+
+        let napplets: BuiltInNapplet[];
+        try {
+          napplets = await retryDevArtifactRead(() => discoverBuiltInNapplets(repositoryRoot), retryWindowMs);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
           response.statusCode = 503;
-          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Content-Type", isRegistry ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
           response.setHeader("Cache-Control", "no-store");
           response.setHeader("Retry-After", "1");
-          response.setHeader("X-Napplet-Stale", stale.join(","));
-          response.end(JSON.stringify({ error: "stale-napplet-artifacts", message, napplets: stale }));
+          response.end(isRegistry
+            ? JSON.stringify({ error: "napplet-artifacts-rebuilding", message })
+            : `Napplet artifacts are being rebuilt: ${message}`);
           return;
         }
-        response.setHeader("Content-Type", "application/json; charset=utf-8");
-        response.setHeader("Cache-Control", "no-store");
-        response.setHeader("X-Napplet-Stale", stale.join(",") || "none");
-        response.end(nappletRegistryJson(napplets, base, true));
-        return;
+        recordNappletArtifacts(server, napplets);
+
+        if (isRegistry) {
+          const stale = napplets.filter(isStaleNapplet).map((napplet) => napplet.name);
+          if (stale.length > 0) {
+            const message = `Napplet dist is older than src: ${stale.join(", ")}. Rebuild stale Napplet artifacts before loading the shell.`;
+            server.config.logger.error(message);
+            response.statusCode = 503;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Retry-After", "1");
+            response.setHeader("X-Napplet-Stale", stale.join(","));
+            response.end(JSON.stringify({ error: "stale-napplet-artifacts", message, napplets: stale }));
+            return;
+          }
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("X-Napplet-Stale", "none");
+          response.end(nappletRegistryJson(napplets, base, true));
+          return;
+        }
+
+        const [encodedName, ...segments] = pathname.slice(artifactBase.length).split("/");
+        if (!encodedName) { response.statusCode = 404; response.end("Napplet name missing"); return; }
+        const napplet = napplets.find((item) => item.dTag === decodeURIComponent(encodedName));
+        const stale = napplets.filter(isStaleNapplet).map((item) => item.name);
+        if (napplet && stale.includes(napplet.dTag)) {
+          response.statusCode = 503;
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("Retry-After", "1");
+          response.setHeader("X-Napplet-Stale", napplet.dTag);
+          response.end(`Napplet dist is older than src: ${napplet.dTag}. Rebuild stale Napplet artifacts before loading it.`);
+          return;
+        }
+        const path = segments.map(decodeURIComponent).join("/");
+        if (!napplet || !isRuntimeArtifact(path)) {
+          response.statusCode = 404;
+          response.end("Napplet dist file is not built yet");
+          return;
+        }
+        try {
+          const html = readFileSync(join(napplet.dist, "index.html"));
+          response.setHeader("Content-Type", "text/html; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.end(html);
+        } catch {
+          response.statusCode = 503;
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("Retry-After", "1");
+          response.end("Napplet artifact is being rebuilt; retry.");
+        }
+      } catch (error) {
+        if (!response.writableEnded) next(error as Error);
       }
-      if (!pathname.startsWith(artifactBase)) { next(); return; }
-      const [encodedName, ...segments] = pathname.slice(artifactBase.length).split("/");
-      if (!encodedName) { response.statusCode = 404; response.end("Napplet name missing"); return; }
-      const napplet = napplets.find((item) => item.dTag === decodeURIComponent(encodedName));
-      if (napplet && staleNapplets(repositoryRoot).includes(napplet.dTag)) {
-        response.statusCode = 503;
-        response.setHeader("Content-Type", "text/plain; charset=utf-8");
-        response.setHeader("Cache-Control", "no-store");
-        response.setHeader("Retry-After", "1");
-        response.setHeader("X-Napplet-Stale", napplet.dTag);
-        response.end(`Napplet dist is older than src: ${napplet.dTag}. Rebuild stale Napplet artifacts before loading it.`);
-        return;
-      }
-      const path = segments.map(decodeURIComponent).join("/");
-      if (!napplet || !isRuntimeArtifact(path)) {
-        response.statusCode = 404;
-        response.end("Napplet dist file is not built yet");
-        return;
-      }
-      response.setHeader("Content-Type", "text/html; charset=utf-8");
-      response.setHeader("Cache-Control", "no-store");
-      response.end(readFileSync(join(napplet.dist, "index.html")));
     });
   };
   return {

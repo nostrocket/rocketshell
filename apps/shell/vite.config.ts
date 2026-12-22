@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createLogger, defineConfig, type Logger, type Plugin } from "vite";
 import { verifyEvent } from "nostr-tools/pure";
-import { builtInNappletBuildId, builtInNapplets } from "./vite.napplets.js";
+import { builtInNappletBuildId, builtInNapplets, DEV_ARTIFACT_RETRY_WINDOW_MS, retryDevArtifactRead } from "./vite.napplets.js";
 
 export const sourceBuildId = (repositoryRoot: string, nappletBuildId: string): string => {
   const hash = createHash("sha256").update(nappletBuildId);
@@ -23,39 +23,62 @@ export const sourceBuildId = (repositoryRoot: string, nappletBuildId: string): s
 export const currentDevBuildId = (repositoryRoot: string): string =>
   sourceBuildId(repositoryRoot, builtInNappletBuildId(repositoryRoot));
 
-export const devServiceWorker = (currentBuildId: () => string): Plugin => ({
+export const devServiceWorker = (
+  currentBuildId: () => string,
+  retryWindowMs = DEV_ARTIFACT_RETRY_WINDOW_MS
+): Plugin => ({
   name: "platform-dev-service-worker",
   apply: "serve",
   configureServer(server) {
     server.middlewares.use(async (request, response, next) => {
-      const pathname = new URL(request.url ?? "/", "http://vite.local").pathname;
-      const workerPath = `${server.config.base}service-worker.js`.replace(/\/+/g, "/");
-      const identityPath = `${server.config.base}shell-build-id.json`.replace(/\/+/g, "/");
-      if (pathname === identityPath) {
-        response.statusCode = 200;
-        response.setHeader("Content-Type", "application/json; charset=utf-8");
-        response.setHeader("Cache-Control", "no-store");
-        response.end(JSON.stringify({ buildId: currentBuildId() }));
-        return;
-      }
-      if (pathname !== workerPath) {
-        next();
-        return;
-      }
-
       try {
-        const transformed = await server.transformRequest("/src/service-worker.ts");
-        if (!transformed) {
+        const pathname = new URL(request.url ?? "/", "http://vite.local").pathname;
+        const workerPath = `${server.config.base}service-worker.js`.replace(/\/+/g, "/");
+        const identityPath = `${server.config.base}shell-build-id.json`.replace(/\/+/g, "/");
+        if (pathname !== identityPath && pathname !== workerPath) {
           next();
           return;
         }
-        response.statusCode = 200;
-        response.setHeader("Content-Type", "application/javascript; charset=utf-8");
-        response.setHeader("Cache-Control", "no-store");
-        response.setHeader("Service-Worker-Allowed", server.config.base);
-        response.end(transformed.code.replaceAll("__SHELL_BUILD_ID__", JSON.stringify(currentBuildId())));
+
+        let buildId: string;
+        try {
+          buildId = await retryDevArtifactRead(currentBuildId, retryWindowMs);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          response.statusCode = 503;
+          response.setHeader("Content-Type", pathname === identityPath ? "application/json; charset=utf-8" : "application/javascript; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("Retry-After", "1");
+          response.end(pathname === identityPath
+            ? JSON.stringify({ error: "napplet-artifacts-rebuilding", message })
+            : "// Shell build identity unavailable while Napplet artifacts rebuild; retry.\n");
+          return;
+        }
+
+        if (pathname === identityPath) {
+          response.statusCode = 200;
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.end(JSON.stringify({ buildId }));
+          return;
+        }
+
+        try {
+          const transformed = await server.transformRequest("/src/service-worker.ts");
+          if (!transformed) {
+            next();
+            return;
+          }
+          response.statusCode = 200;
+          response.setHeader("Content-Type", "application/javascript; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.setHeader("Service-Worker-Allowed", server.config.base);
+          response.end(transformed.code.replaceAll("__SHELL_BUILD_ID__", JSON.stringify(buildId)));
+        } catch (error) {
+          next(error as Error);
+        }
       } catch (error) {
-        next(error as Error);
+        if (!response.writableEnded) next(error as Error);
       }
     });
   }
