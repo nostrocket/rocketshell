@@ -119,6 +119,44 @@ describe("napplet client shim injection", () => {
   });
 });
 
+describe("shimmed resource API", () => {
+  it("tracks object URLs, drops revoked late results, and swallows rejection", async () => {
+    const create = vi.fn((blob: { id: string }) => "blob:" + blob.id);
+    const revoke = vi.fn();
+    const pending: Array<{ resolve: (blob: { id: string }) => void; reject: (error: Error) => void }> = [];
+    const bytes = vi.fn(() => new Promise<{ id: string }>((resolve, reject) => { pending.push({ resolve, reject }); }));
+    const { window } = runShim({}, (win) => {
+      win.URL = { createObjectURL: create, revokeObjectURL: revoke };
+      win.napplet = { resource: { bytes, bytesAsObjectURL: () => ({}) } };
+    });
+    const resource = window.napplet.resource;
+    const first = resource.bytesAsObjectURL("data:text/plain,a");
+    const second = resource.bytesAsObjectURL("data:text/plain,b");
+    const revokedEarly = resource.bytesAsObjectURL("data:text/plain,c");
+    revokedEarly.revoke();
+    const failing = resource.bytesAsObjectURL("data:text/plain,d");
+    pending[0]!.resolve({ id: "1" });
+    pending[1]!.resolve({ id: "2" });
+    pending[2]!.resolve({ id: "3" });
+    pending[3]!.reject(new Error("denied"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(first.url).toBe("blob:1");
+    expect(second.url).toBe("blob:2");
+    expect(revokedEarly.url).toBe("");
+    expect(failing.url).toBe("");
+    expect(create).toHaveBeenCalledTimes(2);
+    first.revoke();
+    first.revoke();
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:1");
+    expect(first.url).toBe("");
+    resource.revokeAllObjectURLs();
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(revoke).toHaveBeenCalledWith("blob:2");
+    expect(bytes).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe("shimmed inc API", () => {
   it("rejects oversized routed topics before emission and preserves valid emits", () => {
     const emit = vi.fn();

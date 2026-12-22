@@ -13,6 +13,8 @@
  *   `on("event" | "eose" | "closed", handler)` and `close()`, while preserving the
  *   prelude's legacy positional callback call form.
  * - C-03: oversized `inc.emit` topics are rejected before emission by the binding.
+ * - R-04: `bytesAsObjectURL` swallows late rejections, cancels stale results on revoke, and
+ *   participates in `revokeAllObjectURLs`.
  */
 import { NAP_INC_TOPIC_MAX_BYTES } from "./napplet-inc-limits.js";
 
@@ -301,6 +303,52 @@ const POST_SCRIPT = `
           };
         }
       };
+    };
+  }
+
+  var resource = ns.resource;
+  if (resource && typeof resource === "object" && typeof resource.bytes === "function" && typeof resource.bytesAsObjectURL === "function") {
+    var trackedObjectUrls = [];
+    var removeTrackedObjectUrl = function (url) {
+      var index = trackedObjectUrls.indexOf(url);
+      if (index >= 0) trackedObjectUrls.splice(index, 1);
+    };
+    var originalRevokeAllObjectUrls = typeof resource.revokeAllObjectURLs === "function" ? resource.revokeAllObjectURLs : null;
+    var bytesForObjectUrl = resource.bytes;
+    resource.bytesAsObjectURL = function (url) {
+      var objectUrl = "";
+      var revoked = false;
+      var revokeObjectUrl = function () {
+        if (!objectUrl) return;
+        try { window.URL.revokeObjectURL(objectUrl); } catch (error) {}
+        removeTrackedObjectUrl(objectUrl);
+        objectUrl = "";
+      };
+      var pending;
+      try { pending = bytesForObjectUrl.call(resource, url); } catch (error) { pending = Promise.reject(error); }
+      var handle = {
+        get url() { return objectUrl; },
+        revoke: function () {
+          if (revoked) return;
+          revoked = true;
+          revokeObjectUrl();
+        }
+      };
+      Promise.resolve(pending).then(function (blob) {
+        if (revoked) return;
+        try {
+          objectUrl = window.URL.createObjectURL(blob);
+          trackedObjectUrls.push(objectUrl);
+        } catch (error) { objectUrl = ""; }
+      }).catch(function () {});
+      return handle;
+    };
+    resource.revokeAllObjectURLs = function () {
+      while (trackedObjectUrls.length > 0) {
+        var value = trackedObjectUrls.pop();
+        try { window.URL.revokeObjectURL(value); } catch (error) {}
+      }
+      if (originalRevokeAllObjectUrls) originalRevokeAllObjectUrls.call(resource);
     };
   }
 
