@@ -6,10 +6,12 @@ interface SubscriptionState { count: number }
 /**
  * Host-side NAP-CONFIG adapter guard for reference-service gaps:
  * - pushes `config.schemaError` for rejected schema registration (CF-01)
- * - correlates no-schema failures for `config.get` so bindings reject instead of timing out (CF-02)
  * - ref-counts wire `config.subscribe`/`config.unsubscribe` so one local subscriber close
  *   does not detach the shared wire subscription (CF-04)
  * - strips non-spec `config.openSettings` options so only `section` crosses (CF-06)
+ *
+ * CF-02 correlation stays in the napplet client shim: the wire table defines only
+ * `config.schemaError`, so the shell never invents a correlated get-error type.
  */
 export function guardConfigServiceHandler(base: ServiceHandler): ServiceHandler {
   const subscriptions = new Map<string, SubscriptionState>();
@@ -53,22 +55,6 @@ export function guardConfigServiceHandler(base: ServiceHandler): ServiceHandler 
         }
         state.count = 1;
         base.handleMessage(windowId, message, send);
-        return;
-      }
-      if (incoming.type === "config.get") {
-        const requestId = typeof incoming.id === "string" ? incoming.id : undefined;
-        base.handleMessage(windowId, message, (reply) => {
-          const outgoing = reply as NappletMessage & { type?: unknown; code?: unknown; error?: unknown };
-          send(reply);
-          if (outgoing.type === "config.schemaError" && requestId !== undefined) {
-            send({
-              type: "config.get.error",
-              id: requestId,
-              error: typeof outgoing.error === "string" ? outgoing.error : "configuration unavailable",
-              ...(typeof outgoing.code === "string" ? { code: outgoing.code } : {})
-            } as NappletMessage);
-          }
-        });
         return;
       }
       if (incoming.type === "config.registerSchema") {

@@ -2,8 +2,8 @@
  * Shell-owned napplet client shim injected around the NIP-5D namespace prelude.
  *
  * Dependency binding gaps corrected in the iframe wrapper:
- * - ST-03: failed storage writes reject when the host reports an error.
- * - CF-02/CF-03: config schema errors carry `code` + `message`, `onSchemaError` returns a
+ * - CF-02/CF-03: id-less `config.schemaError` settles pending `config.get` calls as a
+ *   coded rejection, schema errors carry `code` + `message`, `onSchemaError` returns a
  *   Subscription, and `config.get`/`registerSchema` rejections retain the error code.
  * - CF-04: local `config.subscribe` listeners ref-count one wire subscription.
  * - CF-06: `config.openSettings` forwards only the spec's `section` option.
@@ -64,6 +64,7 @@ const POST_SCRIPT = `
   var config = ns.config;
   if (config && typeof config === "object") {
     var lastSchemaError = null;
+    var pendingGets = [];
     var toSchemaError = function (msg) {
       return {
         code: typeof msg.code === "string" && msg.code.length > 0 ? msg.code : "invalid-schema",
@@ -74,11 +75,35 @@ const POST_SCRIPT = `
             : "configuration schema error"
       };
     };
+    var schemaFailure = function (schemaError) {
+      var failure = new Error(schemaError && schemaError.message ? schemaError.message : "configuration unavailable");
+      if (schemaError && typeof schemaError.code === "string" && schemaError.code) failure.code = schemaError.code;
+      return failure;
+    };
+    var rejectPendingGets = function (schemaError) {
+      var pending = pendingGets.splice(0);
+      for (var index = 0; index < pending.length; index += 1) {
+        if (pending[index].settled) continue;
+        pending[index].reject(schemaFailure(schemaError));
+      }
+    };
+    if (port && typeof port.addEventListener === "function") {
+      port.addEventListener("message", function (event) {
+        if (event.currentTarget !== port) return;
+        var msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.type !== "config.schemaError") return;
+        lastSchemaError = toSchemaError(msg);
+        rejectPendingGets(lastSchemaError);
+      });
+    }
     var originalOnSchemaError = config.onSchemaError;
     if (typeof originalOnSchemaError === "function") {
       try {
         originalOnSchemaError.call(config, function (msg) {
-          if (msg && typeof msg === "object") lastSchemaError = toSchemaError(msg);
+          if (msg && typeof msg === "object") {
+            lastSchemaError = toSchemaError(msg);
+            rejectPendingGets(lastSchemaError);
+          }
         });
       } catch (error) {}
       config.onSchemaError = function (callback) {
@@ -114,10 +139,34 @@ const POST_SCRIPT = `
     var originalGet = config.get;
     if (typeof originalGet === "function") {
       config.get = function () {
-        return originalGet.call(config).catch(function (error) {
-          var failure = new Error(error && error.message ? error.message : "configuration unavailable");
-          if (lastSchemaError && lastSchemaError.code) failure.code = lastSchemaError.code;
-          throw failure;
+        return new Promise(function (resolve, reject) {
+          var entry = { settled: false, reject: function () {} };
+          var settle = function () {
+            var index = pendingGets.indexOf(entry);
+            if (index >= 0) pendingGets.splice(index, 1);
+          };
+          entry.reject = function (failure) {
+            if (entry.settled) return;
+            entry.settled = true;
+            settle();
+            reject(failure);
+          };
+          pendingGets.push(entry);
+          var pending;
+          try { pending = originalGet.call(config); } catch (error) { pending = Promise.reject(error); }
+          Promise.resolve(pending).then(function (values) {
+            if (entry.settled) return;
+            entry.settled = true;
+            settle();
+            resolve(values);
+          }, function (error) {
+            if (entry.settled) return;
+            entry.settled = true;
+            settle();
+            var failure = new Error(error && error.message ? error.message : "configuration unavailable");
+            if (lastSchemaError && lastSchemaError.code) failure.code = lastSchemaError.code;
+            reject(failure);
+          });
         });
       };
     }

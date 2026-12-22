@@ -242,6 +242,28 @@ describe("shimmed config API", () => {
     expect(plainCallbacks).toHaveLength(1);
   });
 
+  it("rejects pending config.get calls when config.schemaError arrives", async () => {
+    const port = createPort();
+    const callbacks: Array<(message: unknown) => void> = [];
+    const never = new Promise(() => {});
+    const originalGet = vi.fn(() => never);
+    const config = {
+      get: originalGet,
+      onSchemaError: vi.fn((callback: (message: unknown) => void) => { callbacks.push(callback); return () => {}; })
+    };
+    const { window } = runShim({ __shellNappletPort: port }, (win) => { win.napplet = { config }; });
+    const shimmed = window.napplet.config;
+    const first = shimmed.get();
+    const second = shimmed.get();
+    port.dispatch({ type: "config.schemaError", code: "no-schema", error: "no schema registered" });
+    await expect(first).rejects.toMatchObject({ code: "no-schema", message: "no schema registered" });
+    await expect(second).rejects.toMatchObject({ code: "no-schema", message: "no schema registered" });
+    const third = shimmed.get();
+    callbacks[0]!({ type: "config.schemaError", code: "invalid-schema", error: "invalid values" });
+    await expect(third).rejects.toMatchObject({ code: "invalid-schema", message: "invalid values" });
+    expect(originalGet).toHaveBeenCalledTimes(3);
+  });
+
   it("ref-counts local config subscribers over one wire subscription and replays latest values", () => {
     const wireCallbacks: Array<(values: unknown) => void> = [];
     const wireClose = vi.fn();

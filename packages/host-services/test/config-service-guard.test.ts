@@ -37,7 +37,7 @@ describe("config service guard", () => {
     expect(send).toHaveBeenCalledWith({ type: "config.registerSchema.result", id: "schema-1", ok: true });
   });
 
-  it("turns a config.get schemaError into a correlated rejection while preserving the schema error", () => {
+  it("passes config.get schemaError through without inventing a correlated error type", () => {
     const send = vi.fn();
     const base = baseHandler({
       handleMessage: (_windowId, _message, reply) => {
@@ -46,20 +46,8 @@ describe("config service guard", () => {
     });
     guardConfigServiceHandler(base).handleMessage("window-1", { type: "config.get", id: "get-1" } as never, send);
     expect(send.mock.calls.map(([message]) => message)).toEqual([
-      { type: "config.schemaError", code: "no-schema", error: "no schema registered" },
-      { type: "config.get.error", id: "get-1", error: "no schema registered", code: "no-schema" }
+      { type: "config.schemaError", code: "no-schema", error: "no schema registered" }
     ]);
-  });
-
-  it("uses fallback text and omits unknown codes for config.get failures", () => {
-    const send = vi.fn();
-    const base = baseHandler({
-      handleMessage: (_windowId, _message, reply) => {
-        reply({ type: "config.schemaError" } as never);
-      }
-    });
-    guardConfigServiceHandler(base).handleMessage("window-1", { type: "config.get", id: "get-2" } as never, send);
-    expect(send.mock.calls[1]?.[0]).toEqual({ type: "config.get.error", id: "get-2", error: "configuration unavailable" });
   });
 
   it("leaves normal config.get responses untouched", () => {
