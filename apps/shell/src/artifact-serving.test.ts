@@ -154,10 +154,13 @@ it("watches every napplet dist directory", async () => {
   writeBuiltInNapplet(root, "alpha", { body: "<html>first</html>" });
   writeBuiltInNapplet(root, "beta", { body: "<html>first</html>" });
   const { instance } = await start(root);
+  // Chokidar scans added directories asynchronously, so poll until it reports them.
   // Keys are real paths, so compare by suffix: macOS resolves the temp root through a symlink.
-  const registered = Object.keys(instance.watcher.getWatched());
   for (const dTag of ["alpha", "beta"]) {
-    expect(registered.some((path) => path.endsWith(join("napplets", dTag, "dist")))).toBe(true);
+    await expect.poll(
+      () => Object.keys(instance.watcher.getWatched()).some((path) => path.endsWith(join("napplets", dTag, "dist"))),
+      { timeout: 5_000 }
+    ).toBe(true);
   }
 });
 
