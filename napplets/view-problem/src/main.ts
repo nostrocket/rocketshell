@@ -19,6 +19,7 @@ import { formatRelativeTime } from "./time";
 import { renderMarkdown } from "./markdown";
 import { ingestUniqueResults } from "./incremental";
 import { canRequestMerits, openAdjacentMeritRequest } from "./merit-request-intent";
+import { createDelayedLoadingView } from "./loading";
 
 const app = (() => {
   const element = document.querySelector<HTMLElement>("#app");
@@ -131,6 +132,7 @@ const escapeHtml = (value: string) => value.replace(/[&<>\"]/g, (character) => (
 })[character]!);
 
 function showSetup(message = "") {
+  delayedLoadingProblem.cancel();
   recordEntrancePending = true;
   resetMedia();
   stopDiscussionSubscription();
@@ -158,13 +160,20 @@ function showSetup(message = "") {
 function showLoadingProblem() {
   recordEntrancePending = true;
   resetMedia();
-  stopDiscussionSubscription();
-  if (countdownTimer) clearInterval(countdownTimer);
   app.innerHTML = `<section class="setup loading-state" aria-labelledby="loading-title" aria-live="polite">
     <div class="setup-glyph" aria-hidden="true"><span></span><span></span><span></span></div>
     <div><h1 id="loading-title">Loading problem</h1><p>Finding the selected revision and its current discussion…</p></div>
   </section>`;
   if (!reducedMotion) gsap.fromTo(".loading-state > *", { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: .45, stagger: .07, ease: "expo.out" });
+}
+
+const delayedLoadingProblem = createDelayedLoadingView(showLoadingProblem);
+
+function beginProblemLoadView() {
+  recordEntrancePending = true;
+  stopDiscussionSubscription();
+  if (countdownTimer) clearInterval(countdownTimer);
+  delayedLoadingProblem.schedule();
 }
 
 function stopDiscussionSubscription() {
@@ -210,6 +219,7 @@ const renderChanges = (changes: ReturnType<typeof compareProblemRevisions>) => c
 
 function render() {
   if (!problem) return;
+  delayedLoadingProblem.cancel();
   stopProfileShimmers();
   resetMedia();
   const discussion = commentEvents().sort((a, b) => a.event.created_at - b.event.created_at);
@@ -756,7 +766,7 @@ async function start() {
         showSetup("Incoming problem-open request has an invalid event target.");
         return;
       }
-      showLoadingProblem();
+      beginProblemLoadView();
       void openProblemRevision(event.payload.target.id);
     });
   } catch (error) {
@@ -775,6 +785,7 @@ async function start() {
 }
 
 addEventListener("beforeunload", () => {
+  delayedLoadingProblem.cancel();
   stopProfileShimmers();
   discussionSubscription?.close(); identitySubscription?.close(); intentSubscription?.close();
   if (countdownTimer) clearInterval(countdownTimer);
