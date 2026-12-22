@@ -6,8 +6,9 @@ import type { AccountController } from "./accounts.js";
 export interface RelayAuthenticator { close(): void }
 
 /**
- * Watches relay AUTH challenges. A relay that asks for NIP-42 authentication is disconnected and
- * removed from the pool instead of prompting the user to sign a challenge event.
+ * Watches relay connection telemetry. Some relays advertise NIP-42 AUTH challenges while still
+ * serving public requests; the shell leaves them connected and ignores the challenge instead of
+ * prompting the user for a signature or removing useful relays from the pool.
  */
 export function createRelayAuthenticator(
   pool: RelayPool,
@@ -17,25 +18,10 @@ export function createRelayAuthenticator(
 ): RelayAuthenticator {
   const watched = new Map<Relay, Subscription>();
   let closed = false;
-  const unwatch = (relay: Relay): void => {
-    const subscription = watched.get(relay);
-    if (!subscription) return;
-    watched.delete(relay);
-    subscription.unsubscribe();
-  };
-  const disconnect = (relay: Relay): void => {
-    unwatch(relay);
-    pool.remove(relay, false);
-    relay.close();
-  };
   const watch = (relay: Relay): void => {
     if (closed || watched.has(relay)) return;
     const subscription = new Subscription();
     watched.set(relay, subscription);
-    subscription.add(relay.challenge$.pipe(
-      filter((challenge): challenge is string => typeof challenge === "string" && challenge.length > 0),
-      distinctUntilChanged()
-    ).subscribe(() => disconnect(relay)));
     subscription.add(relay.connected$.pipe(distinctUntilChanged()).subscribe((connected) => {
       telemetry.record("relay.connection", connected ? 1 : 0, { relay: relay.url });
     }));

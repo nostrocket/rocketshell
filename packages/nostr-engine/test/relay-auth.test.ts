@@ -24,7 +24,7 @@ const createPool = (initial: ReturnType<typeof createRelay>[] = []) => {
 };
 
 describe("relay challenge handling", () => {
-  it("disconnects a challenged relay once and never asks for a signature", async () => {
+  it("keeps a challenged relay connected and never asks for a signature", async () => {
     const relay = createRelay("wss://relay.example/");
     const pool = createPool();
     const sign = vi.fn(async (_template: EventTemplate) => ({ id: "signed" }) as NostrEvent);
@@ -33,25 +33,24 @@ describe("relay challenge handling", () => {
     const authenticator = createRelayAuthenticator(pool as never, accounts, undefined, telemetry);
     pool.add$.next(relay);
     relay.challenge$.next("challenge-1"); relay.challenge$.next("challenge-1");
-    expect(pool.remove).toHaveBeenCalledOnce();
-    expect(pool.remove).toHaveBeenCalledWith(relay, false);
-    expect(relay.close).toHaveBeenCalledOnce();
+    expect(pool.remove).not.toHaveBeenCalled();
+    expect(relay.close).not.toHaveBeenCalled();
     expect(relay.authenticate).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
     expect(telemetry.snapshot()).not.toContainEqual(expect.objectContaining({ name: "relay.authentication" }));
     authenticator.close(); relay.challenge$.next("challenge-2");
-    expect(pool.remove).toHaveBeenCalledOnce();
-    expect(relay.close).toHaveBeenCalledOnce();
+    expect(pool.remove).not.toHaveBeenCalled();
+    expect(relay.close).not.toHaveBeenCalled();
   });
 
-  it("disconnects an already challenged relay when first watched while signed out", () => {
+  it("leaves an already challenged relay connected when first watched while signed out", () => {
     const relay = createRelay("wss://relay.example/", "challenge");
     const pool = createPool([relay]);
     const sign = vi.fn(async () => ({ id: "signed" }));
     const accounts = { manager: { active: undefined, active$: new BehaviorSubject(undefined) }, generation: 0, sign } as unknown as AccountController;
     const authenticator = createRelayAuthenticator(pool as never, accounts);
-    expect(pool.remove).toHaveBeenCalledWith(relay, false);
-    expect(relay.close).toHaveBeenCalledOnce();
+    expect(pool.remove).not.toHaveBeenCalled();
+    expect(relay.close).not.toHaveBeenCalled();
     expect(relay.authenticate).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
     authenticator.close();

@@ -3,6 +3,6 @@ import { accounts } from "./accounts.js";
 import { relayPool } from "./relay-pool.js";
 import { telemetry } from "./telemetry.js";
 
-/** Disconnects any relay that sends a NIP-42 challenge instead of asking the user to sign it. */
+/** Leaves challenged relays connected without prompting the user to sign NIP-42 challenges. */
 export const relayAuthenticator: RelayAuthenticator =
   createRelayAuthenticator(relayPool, accounts, undefined, telemetry);
