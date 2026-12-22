@@ -571,6 +571,21 @@ describe("package gateway", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reuses a persisted window id for stable instance scoping", async () => {
+    const store = new MemoryPackageStore();
+    const { installed } = await installFixture(store);
+    const { elements } = stubDom();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    const manager = new NappletWindowManager(store, {
+      register: vi.fn(), waitUntilReady: vi.fn(async () => {}), unregister: vi.fn(),
+    }, { append: vi.fn() } as unknown as HTMLElement, "/shell/");
+    const created = await manager.create(installed.catalogId, false, { windowId: "stable-instance-id" });
+    expect(created.identity.windowId).toBe("stable-instance-id");
+    expect(elements[0]?.dataset.windowId).toBe("stable-instance-id");
+    manager.close();
+    vi.unstubAllGlobals();
+  });
+
   it("replaces only the intent caller without moving peers", async () => {
     const store = new MemoryPackageStore();
     const { installed } = await installFixture(store);
