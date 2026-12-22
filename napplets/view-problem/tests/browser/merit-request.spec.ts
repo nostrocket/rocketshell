@@ -29,9 +29,9 @@ const packagedHtml = (status: string): string => {
         publish: async () => ({ ok: false, error: "not used" })
       },
       intent: {
-        invoke: async (request) => { window.__intentInvocations.push(request); return { ok: true, handled: true }; }
+        invoke: async (uri, options) => { window.__intentInvocations.push({ uri, options }); return { ok: true }; },
+        onDelivery: () => ({ close() {} })
       },
-      inc: { on: () => ({ close() {} }) },
       resource: { bytes: async () => { throw new Error("not used"); } }
     } });
   </script>`;
@@ -52,11 +52,11 @@ test("closed problem opens merit composer through production intent", async ({ p
   const frame = await mount(page, "closed");
   await frame.getByRole("button", { name: "Request merits" }).click();
   await expect.poll(() => frame.locator("html").evaluate(() => (window as Window & { __intentInvocations: unknown[] }).__intentInvocations)).toEqual([{
-    archetype: "composer",
-    action: "merit-request",
-    convention: "napplet:composer/merit-request",
-    payload: { problem: "Wallet setup is slow" },
-    behavior: { focus: false, reuse: true }
+    uri: "napplet:composer/merit-request",
+    options: {
+      payload: { problem: "Wallet setup is slow" },
+      behavior: { focus: false, reuse: true }
+    }
   }]);
 });
 

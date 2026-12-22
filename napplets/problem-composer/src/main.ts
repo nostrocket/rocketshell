@@ -7,7 +7,7 @@
   the mode from the delivered convention and reuses one window. Callers keep
   naming the convention and payload they always did — nothing outside changes.
 */
-import { identity, inc, type Subscription } from "@napplet/sdk";
+import { identity, intent, type Subscription } from "@napplet/sdk";
 import "@platform/napplet-markdown-editor/styles.css";
 import "./styles.css";
 import { CHILD_CONVENTION } from "./compose";
@@ -67,14 +67,16 @@ async function start(): Promise<void> {
   // Register handlers before any await: the shell delivers a cold-start intent
   // as soon as the iframe reports ready, while identity may still be pending.
   try {
-    intentSubscriptions.push(inc.on(CHILD_CONVENTION, (event) => {
+    intentSubscriptions.push(intent.onDelivery((event) => {
+      if (event.convention !== CHILD_CONVENTION) return;
       if (!isProblemIdPayload(event.payload)) {
         console.warn("Problem child intent rejected an invalid payload", { sender: event.sender });
         return;
       }
       showCompose(event.payload.problemId);
     }));
-    intentSubscriptions.push(inc.on(EDIT_CONVENTION, (event) => {
+    intentSubscriptions.push(intent.onDelivery((event) => {
+      if (event.convention !== EDIT_CONVENTION) return;
       if (!isProblemIdPayload(event.payload)) {
         console.warn("Problem edit intent rejected an invalid payload", { sender: event.sender });
         return;

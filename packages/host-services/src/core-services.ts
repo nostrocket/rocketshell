@@ -2,6 +2,7 @@ import type { Runtime } from "@kehto/runtime";
 import { createConfigService, createLinkService, createThemeService, type ConfigService, type ConfigSettingsContext, type ThemeService } from "@kehto/services";
 import type { Theme } from "@napplet/nap/theme/types";
 import { createMemoryConfigStore, type ConfigValueStore } from "./config-store.js";
+import { guardConfigServiceHandler } from "./config-service-guard.js";
 
 export interface CoreHostServices { readonly theme: ThemeService; readonly config: ConfigService; close(): void }
 export interface CoreHostServiceOptions {
@@ -30,7 +31,7 @@ export function registerCoreHostServices(runtime: Runtime, options: CoreHostServ
     openSettings: (windowId, section, context) => options.openSettings(windowId, section, context),
     onWindowDestroyed() {}
   });
-  runtime.registerService("theme", theme.handler); runtime.registerService("config", config.handler);
+  runtime.registerService("theme", theme.handler); runtime.registerService("config", guardConfigServiceHandler(config.handler));
   runtime.registerService("link", createLinkService({
     allowedProtocols: ["https:", "http:"],
     open: ({ url }) => {

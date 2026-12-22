@@ -5,7 +5,8 @@ const DEFAULTS: ShellSettings = {
   theme: "system",
   backupRelays: ["wss://relay.example/"],
   lookupRelays: ["wss://lookup.example/"],
-  backupBlossomServers: ["https://blossom.example/"]
+  backupBlossomServers: ["https://blossom.example/"],
+  allowInsecureHttp: false
 };
 
 function memoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {

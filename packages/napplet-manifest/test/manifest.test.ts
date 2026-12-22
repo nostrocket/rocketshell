@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { naddrEncode, npubEncode } from "nostr-tools/nip19";
 import {
   ArtifactVerificationError,
   LegacyManifestError,
@@ -439,6 +440,8 @@ describe("NIP-5D manifest structure and verification", () => {
         ["server", "https://blossom.example.com/#frag"],
         ["server", "https://blossom.example.com/path"],
         ["server", "ftp://blossom.example.com"],
+        ["server", "http://blossom.example.com"],
+        ["server", "http://localhost:9000"],
         ["title", "one"],
         ["title", "two"],
       ],
@@ -479,10 +482,39 @@ describe("NIP-5D manifest structure and verification", () => {
     ).manifest;
     expect(scp.metadata.source).toBe("git@git.example.com:owner/napplet.git");
     expect(scp.metadata.sourceCommit).toBe(HEX_D);
-    const nostr = verifyManifestEvent(
-      namedManifestEvent({ d: "nostr", x: hash, extraTags: [["source", "nostr://naddr1example"]] }),
-    ).manifest;
-    expect(nostr.metadata.source).toBe("nostr://naddr1example");
+    const naddr = naddrEncode({ kind: 30617, pubkey: TEST_PUBKEY, identifier: "repo" });
+    const npub = npubEncode(TEST_PUBKEY);
+    const validNostrSources = [
+      "nostr://" + naddr,
+      "nostr://" + npub + "/repo",
+      "nostr://" + npub + "/relay.ngit.dev/repo",
+      "nostr://" + npub + "/my%20repo",
+      "nostr://danconwaydev.com/ws%3A%2F%2Flocalhost%3A7334/my-local-only-repo",
+    ];
+    for (const source of validNostrSources) {
+      const nostr = verifyManifestEvent(
+        namedManifestEvent({ d: "nostr", x: hash, extraTags: [["source", source], ["source-commit", HEX_D]] }),
+      ).manifest;
+      expect(nostr.metadata.source).toBe(source);
+      expect(nostr.metadata.sourceCommit).toBe(HEX_D);
+    }
+    const invalidNostrSources = [
+      "nostr://",
+      "nostr://naddr1example",
+      "nostr://" + naddrEncode({ kind: 1, pubkey: TEST_PUBKEY, identifier: "repo" }),
+      "nostr://" + npub + "/repo with space",
+      "nostr://" + npub + "/%ZZ",
+      "nostr://" + npub + "//repo",
+      "nostr://not-an-npub/repo",
+    ];
+    for (const source of invalidNostrSources) {
+      const invalid = verifyManifestEvent(
+        namedManifestEvent({ d: "nostr-invalid", x: hash, extraTags: [["source", source], ["source-commit", HEX_D]] }),
+      ).manifest;
+      expect(invalid.metadata.source).toBeUndefined();
+      expect(invalid.metadata.sourceCommit).toBeUndefined();
+      expect(invalid.warnings.length).toBeGreaterThan(0);
+    }
     const badCommit = verifyManifestEvent(
       namedManifestEvent({ d: "commit", x: hash, extraTags: [["source", "https://example.com/repo.git"], ["source-commit", "ABC"]] }),
     ).manifest;

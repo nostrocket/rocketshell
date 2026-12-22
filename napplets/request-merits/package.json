@@ -7,7 +7,7 @@
     "dTag": "request-merits",
     "title": "Request Merits",
     "description": "Request merits for completed work in a Rocket.",
-    "requires": ["outbox", "inc", "resource", "identity", "storage"],
+    "requires": ["outbox", "intent", "resource", "identity", "storage"],
     "archetypes": [
       {
         "slug": "composer",
@@ -24,7 +24,7 @@
     "test:conformance": "pnpm build && napplet-conformance ./dist"
   },
   "dependencies": {
-    "@napplet/sdk": "0.27.2",
+    "@napplet/sdk": "0.40.0",
     "gsap": "3.15.0"
   },
   "devDependencies": {

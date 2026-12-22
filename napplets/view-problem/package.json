@@ -25,7 +25,7 @@
     "test:conformance": "pnpm build && napplet-conformance ./dist"
   },
   "dependencies": {
-    "@napplet/sdk": "0.27.2",
+    "@napplet/sdk": "0.40.0",
     "gsap": "3.15.0",
     "nostr-tools": "2.24.0"
   },

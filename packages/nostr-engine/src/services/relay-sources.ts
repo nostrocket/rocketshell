@@ -10,9 +10,25 @@ import { relayPolicy } from "./relay-policy.js";
 const sameList = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 /** Drop malformed or forbidden relay URLs before any reactive consumer can open a socket. */
 export const usableRelays = (relays: readonly string[]): string[] => relays.flatMap((relay) => {
   try { return [relayPolicy.normalize(relay, "read")]; } catch { return []; }
+});
+
+/**
+ * Blossom servers use HTTPS URLs, not relay sockets. Loopback HTTP stays available for local
+ * development, matching the upload service's server validation.
+ */
+export const usableBlossomServers = (servers: readonly string[]): string[] => servers.flatMap((server) => {
+  try {
+    const url = new URL(server);
+    const local = LOCAL_HOSTNAMES.has(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return [];
+    url.username = ""; url.password = ""; url.hash = ""; url.search = "";
+    return [url.href.replace(/\/$/, "")];
+  } catch { return []; }
 });
 
 /** Replay for the lifetime of the process: these feed the loader, which must never lose its value. */
@@ -51,11 +67,12 @@ export const fallbackBlossomServers$ = new BehaviorSubject<readonly string[]>([]
 /** What the account publishes wins; the local settings only cover the gap. */
 const preferOwn = (
   owned$: Observable<readonly string[] | undefined>,
-  fallback$: Observable<readonly string[]>
+  fallback$: Observable<readonly string[]>,
+  usable: (values: readonly string[]) => string[] = usableRelays
 ): Observable<readonly string[]> => combineLatest([owned$, fallback$]).pipe(
   map(([owned, fallback]) => {
-    const usableOwned = usableRelays(owned ?? []);
-    return usableOwned.length > 0 ? usableOwned : usableRelays(fallback);
+    const usableOwned = usable(owned ?? []);
+    return usableOwned.length > 0 ? usableOwned : usable(fallback);
   }),
   distinctUntilChanged(sameList),
   shareReplay(HOLD)
@@ -80,4 +97,4 @@ export const ownLookupRelays$: Observable<readonly string[] | undefined> =
 export const writeRelays$ = preferOwn(outboxes$, fallbackRelays$);
 export const readRelays$ = preferOwn(inboxes$, fallbackRelays$);
 export const lookupRelays$ = preferOwn(ownLookupRelays$, fallbackLookupRelays$);
-export const blossomServers$ = preferOwn(ownBlossomServers$, fallbackBlossomServers$);
+export const blossomServers$ = preferOwn(ownBlossomServers$, fallbackBlossomServers$, usableBlossomServers);

@@ -39,12 +39,15 @@ describe("composer identity handling", () => {
 
 describe("composer intent routing", () => {
   it("registers both composer conventions before awaiting identity", () => {
-    const register = mainSource.indexOf("inc.on(CHILD_CONVENTION");
-    const edit = mainSource.indexOf("inc.on(EDIT_CONVENTION");
+    const register = mainSource.indexOf("intent.onDelivery(");
+    const edit = mainSource.indexOf("intent.onDelivery(", register + 1);
     const identity = mainSource.indexOf("await identity.getPublicKey()");
     expect(register).toBeGreaterThan(-1);
     expect(edit).toBeGreaterThan(register);
     expect(identity).toBeGreaterThan(edit);
+    expect(mainSource).not.toContain("inc.on(");
+    expect(mainSource).toContain("event.convention !== CHILD_CONVENTION");
+    expect(mainSource).toContain("event.convention !== EDIT_CONVENTION");
   });
 
   it("validates both delivered payloads with the shared exact-shape guard", () => {

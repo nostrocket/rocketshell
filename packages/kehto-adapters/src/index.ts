@@ -8,4 +8,8 @@ export * from "./service-registration.js";
 export * from "./shell-adapter.js";
 export * from "./subscription-limit.js";
 export * from "./store-aware-outbox-router.js";
+export * from "./outbox-service.js";
+export * from "./relay-service-guard.js";
+export * from "./outbound-message.js";
 export * from "./worker-relay.js";
+export * from "./permission-adapter.js";

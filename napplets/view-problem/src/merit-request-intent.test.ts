@@ -10,13 +10,10 @@ describe("merit request intent", () => {
   });
 
   it("opens the merit composer beside the problem viewer", async () => {
-    const invoke = vi.fn().mockResolvedValue({ ok: true, handled: true });
+    const invoke = vi.fn().mockResolvedValue({ ok: true });
     await openAdjacentMeritRequest({ invoke }, "Wallet setup is slow");
     expect(invoke).toHaveBeenCalledOnce();
-    expect(invoke).toHaveBeenCalledWith({
-      archetype: "composer",
-      action: "merit-request",
-      convention: "napplet:composer/merit-request",
+    expect(invoke).toHaveBeenCalledWith("napplet:composer/merit-request", {
       payload: { problem: "Wallet setup is slow" },
       behavior: { focus: false, reuse: true }
     });

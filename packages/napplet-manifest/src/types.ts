@@ -39,6 +39,12 @@ export interface ManifestSourceArchive {
   readonly mimeType: string;
 }
 
+/**
+ * Presentation and provenance metadata parsed per NIP-5D. Current shell UI
+ * intentionally renders generic artwork and does not fetch/display icons,
+ * screenshots, or previews (M-05); any future renderer must verify SHA-256 and
+ * decode the declared type before display.
+ */
 export interface ManifestMetadata {
   readonly icon?: ManifestIcon;
   readonly screenshots: readonly ManifestScreenshot[];

@@ -16,6 +16,8 @@ export interface RemotePackageOptions {
   readonly fetch?: typeof fetch;
   readonly verifyEvent?: EventVerifier;
   readonly allowHttpLocalhost?: boolean;
+  /** Shell-configured Blossom servers used when a manifest has no usable server hints. */
+  readonly fallbackServers?: readonly string[];
   readonly maxBytes?: number;
   readonly signal?: AbortSignal;
   readonly wiredDomains?: readonly string[];
@@ -49,6 +51,7 @@ export async function installRemotePackage(
   try {
     fetched = await fetchVerifiedArtifact(verified.manifest, {
       ...(options.allowHttpLocalhost !== undefined ? { allowLocalhostHttp: options.allowHttpLocalhost } : {}),
+      ...(options.fallbackServers !== undefined ? { fallbackServers: options.fallbackServers } : {}),
       ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
       ...(options.fetch !== undefined ? { fetchImpl: options.fetch } : {}),
       signal: controller.signal,

@@ -64,13 +64,14 @@ function setup(options: Parameters<typeof registerIntentService>[3] = {}) {
     listActive,
     getActive: vi.fn(async (catalogId: string) => active.get(catalogId)),
   } as unknown as PackageStore;
-  const resolver = registerIntentService(runtime, store, windows, options);
+  const delivered = vi.fn((_windowId: string, _delivery: { payload?: unknown }) => true);
+  const resolver = registerIntentService(runtime, store, windows, { deliverIntent: delivered, ...options });
   const runtimeContext = {
     resolveDTag: () => SENDER_ID, listWindowIds: () => ["sender-1"],
     hasCapability: () => true, sendToEligibleNapplet
   } as ServiceRuntimeContext;
   handler!.onRegistered?.(runtimeContext);
-  return { handler: handler!, resolver, windows, source, target, caller, store, listActive, findByCatalogId, sendToEligibleNapplet, runtimeContext };
+  return { handler: handler!, resolver, windows, source, target, caller, store, listActive, findByCatalogId, sendToEligibleNapplet, runtimeContext, delivered };
 }
 
 function request(extra: Record<string, unknown> = {}) {
@@ -86,20 +87,20 @@ describe("intent host boundary", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
     expect(windows.findByCatalogId).not.toHaveBeenCalled();
     expect(windows.create).not.toHaveBeenCalled();
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "intent.invoke.result", result: expect.objectContaining({ ok: false, handled: false }) }));
+    expect(send).toHaveBeenCalledWith({ type: "intent.invoke.result", id: "bad", result: { ok: false, error: "invoke rejected" } });
   });
 
-  it("supplies the runtime-attested sender catalog id to INC delivery", async () => {
-    const { handler, source } = setup(); const send = vi.fn();
+  it("delivers the runtime-attested sender catalog id over the NAP port", async () => {
+    const { handler, delivered } = setup(); const send = vi.fn();
     handler.handleMessage("sender-1", request({ payload: { id: 1 } }) as never, send);
-    await vi.waitFor(() => expect(source.postMessage).toHaveBeenCalled());
-    expect(source.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "inc.event", topic: "napplet:viewer/open", sender: SENDER_ID, payload: { id: 1 }
-    }), "*");
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({
-      type: "intent.invoke.result",
-      result: expect.objectContaining({ ok: true, handled: true, handler: TARGET_ID, windowId: "target-1", convention: "napplet:viewer/open" })
-    }));
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalled());
+    expect(delivered).toHaveBeenCalledWith("target-1", {
+      sender: SENDER_ID, archetype: "viewer", action: "open", convention: "napplet:viewer/open", payload: { id: 1 }
+    });
+    expect(send).toHaveBeenCalledWith({
+      type: "intent.invoke.result", id: "invoke",
+      result: { ok: true, archetype: "viewer", action: "open", convention: "napplet:viewer/open", handler: TARGET_ID }
+    });
   });
 
   it("does not replace direct launch provenance when reusing a target", async () => {
@@ -131,7 +132,10 @@ describe("intent host boundary", () => {
       const send = vi.fn();
       handler.handleMessage("sender-1", { type: "intent.invoke", id: "reject", request: req } as never, send);
       await vi.waitFor(() => expect(send).toHaveBeenCalled());
-      expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ ok: false, handled: false }) }));
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ ok: false }) }));
+      const [[reply]] = send.mock.calls as [[{ result: Record<string, unknown> }]];
+      expect(reply.result).not.toHaveProperty("handled");
+      expect(reply.result).not.toHaveProperty("windowId");
     }
     expect(windows.findByCatalogId).not.toHaveBeenCalled();
     expect(windows.create).not.toHaveBeenCalled();
@@ -140,7 +144,7 @@ describe("intent host boundary", () => {
   it("honors target lifecycle hints without exposing a URL", async () => {
     const { handler, windows } = setup(); const send = vi.fn();
     handler.handleMessage("sender-1", request({
-      payload: { id: 2 }, behavior: { newWindow: true, focus: false }
+      payload: { id: 2 }, behavior: { reuse: false, focus: false }
     }) as never, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
     expect(windows.findByCatalogId).toHaveBeenCalledWith(SENDER_ID);
@@ -148,10 +152,10 @@ describe("intent host boundary", () => {
     expect(windows.create).toHaveBeenCalledWith(TARGET_ID, false, { deferLayout: false });
     expect(windows.show).toHaveBeenCalledWith("target-1");
     expect(windows.focus).not.toHaveBeenCalled();
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({
-      type: "intent.invoke.result",
-      result: expect.objectContaining({ ok: true, handler: TARGET_ID, windowId: "target-1" })
-    }));
+    expect(send).toHaveBeenCalledWith({
+      type: "intent.invoke.result", id: "invoke",
+      result: { ok: true, archetype: "viewer", action: "open", convention: "napplet:viewer/open", handler: TARGET_ID }
+    });
   });
 
   it("surfaces a reused target without replacing its caller", async () => {
@@ -164,7 +168,7 @@ describe("intent host boundary", () => {
   });
 
   it("does not reuse a target from an inactive package version", async () => {
-    const { handler, windows, target, findByCatalogId } = setup(); const send = vi.fn();
+    const { handler, windows, findByCatalogId, delivered, target } = setup(); const send = vi.fn();
     const staleTarget = {
       ...target,
       identity: { ...target.identity, artifactHash: "e".repeat(64), windowId: "stale-target" }
@@ -177,9 +181,9 @@ describe("intent host boundary", () => {
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
     expect(findByCatalogId).toHaveBeenCalledWith(TARGET_ID, TARGET_HASH);
     expect(windows.create).toHaveBeenCalledWith(TARGET_ID, true, { deferLayout: true });
-    expect(target.identity.source.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "inc.event", payload: { id: 4 }
-    }), "*");
+    expect(delivered).toHaveBeenCalledWith("target-1", expect.objectContaining({
+      sender: SENDER_ID, convention: "napplet:viewer/open", payload: { id: 4 }
+    }));
   });
 
   it("uses the account default before opening among multiple handlers", async () => {
@@ -220,12 +224,12 @@ describe("intent host boundary", () => {
   it("requires host authorization for an explicit handler and never falls back", async () => {
     const authorizeExplicitHandler = vi.fn(async () => false);
     const getDefaultHandler = vi.fn(() => TARGET_ID);
-    const { handler, windows, source } = setup({ authorizeExplicitHandler, getDefaultHandler });
+    const { handler, delivered } = setup({ authorizeExplicitHandler, getDefaultHandler });
     const send = vi.fn();
     handler.handleMessage("sender-1", request({ handler: TARGET_ID }) as never, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
     expect(authorizeExplicitHandler).toHaveBeenCalledWith(SENDER_ID, TARGET_ID);
-    expect(source.postMessage).not.toHaveBeenCalled();
+    expect(delivered).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ ok: false }) }));
   });
 
@@ -252,7 +256,7 @@ describe("intent host boundary", () => {
   });
 
   it("buffers concurrent cold payloads and delivers each exactly once", async () => {
-    const { handler, windows, source, target } = setup();
+    const { handler, windows, delivered, target } = setup();
     let becomeReady: (() => void) | undefined;
     target.ready = new Promise<void>((resolve) => { becomeReady = resolve; });
     (windows.findByCatalogId as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
@@ -260,20 +264,20 @@ describe("intent host boundary", () => {
     handler.handleMessage("sender-1", request({ payload: { id: 1 } }) as never, firstSend);
     handler.handleMessage("sender-1", request({ payload: { id: 2 } }) as never, secondSend);
     await vi.waitFor(() => expect(windows.create).toHaveBeenCalledTimes(2));
-    expect(source.postMessage).not.toHaveBeenCalled();
+    expect(delivered).not.toHaveBeenCalled();
     becomeReady?.();
-    await vi.waitFor(() => expect(source.postMessage).toHaveBeenCalledTimes(2));
-    expect(source.postMessage.mock.calls.map(([message]) => message.payload)).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledTimes(2));
+    expect((delivered.mock.calls as Array<[string, { payload?: unknown }]>).map(([, delivery]) => delivery.payload)).toEqual(expect.arrayContaining([{ id: 1 }, { id: 2 }]));
     expect(firstSend).toHaveBeenCalledOnce(); expect(secondSend).toHaveBeenCalledOnce();
   });
 
   it("returns failure when target disappears before delivery", async () => {
-    const { handler, target, source } = setup();
+    const { handler, target, delivered } = setup();
     target.ready = Promise.reject(new Error("window destroyed"));
     const send = vi.fn();
     handler.handleMessage("sender-1", request({ payload: { id: 3 } }) as never, send);
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
-    expect(source.postMessage).not.toHaveBeenCalled();
+    expect(delivered).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ result: expect.objectContaining({ ok: false }) }));
   });
 

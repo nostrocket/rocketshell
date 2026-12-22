@@ -289,11 +289,11 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
       const confirmedRevision = current;
       if (!confirmedRevision) throw new Error("Published revision could not be confirmed.");
       status(`${publishedMessage} Returning to problem…`);
-      const returnResult = await intent.invoke({
-        archetype: "note", action: "open", convention: "napplet:note/open",
-        payload: { target: { type: "event", id: confirmedRevision.event.id } }, behavior: { focus: true, reuse: true }
+      const returnResult = await intent.invoke("napplet:note/open", {
+        payload: { target: { type: "event", id: confirmedRevision.event.id } },
+        behavior: { focus: true, reuse: true }
       });
-      if (!returnResult.ok || !returnResult.handled) throw new Error(returnResult.error ?? "No compatible problem viewer is available.");
+      if (!returnResult.ok) throw new Error(returnResult.error ?? "No compatible problem viewer is available.");
     } catch (error) {
       console.error("Problem revision publish or return failed", { problemId: publishingProblem.problemId, previousRevisionId: publishingProblem.event.id, relayOutcomes, error });
       busy = false;

@@ -7,7 +7,7 @@ export default defineConfig({
     nappletType: "nostrocket-state",
     title: "NOSTROCKET State",
     description: "Current NOSTROCKET merit holdings and Microsubjective Blockchain state.",
-    requires: ["outbox", "resource", "inc", "identity", "storage"],
+    requires: ["outbox", "resource", "intent", "identity", "storage"],
     archetypes: [{ slug: "rocket", convention: "napplet:rocket/open" }],
     artifactMode: "single-file"
   })],

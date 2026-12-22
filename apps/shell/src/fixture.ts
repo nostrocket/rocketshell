@@ -23,9 +23,13 @@ const requestResource = async () => {
   }
 };
 document.querySelector('[data-testid="resource-request"]').addEventListener("click", () => void requestResource());
-const results = { origin: window.origin, nostr: typeof window.nostr, storageBlocked: false, persistenceSealed: false, hostDomBlocked: false, fetchBlocked: false, websocketBlocked: false, relayQueried: false, resourceFetched: false, resourceObjectUrl: false, resourceRevoked: false, resourceError: "", pubkey: null, intentReceived: false, intentStructured: false, platformProfile: false, optionalAbsent: false };
+const results = { origin: window.origin, nostr: typeof window.nostr, storageBlocked: false, persistenceSealed: false, hostDomBlocked: false, fetchBlocked: false, websocketBlocked: false, relayQueried: false, resourceFetched: false, resourceObjectUrl: false, resourceRevoked: false, resourceError: "", pubkey: null, intentReceived: false, intentStructured: false, platformProfile: false, optionalAbsent: false, shellReady: false };
 try { localStorage.setItem("x", "x"); } catch { results.storageBlocked = true; }
-results.persistenceSealed = typeof localStorage === "undefined" && typeof sessionStorage === "undefined" && typeof indexedDB === "undefined" && typeof caches === "undefined";
+const sealed = (probe) => { try { probe(); return false; } catch { return true; } };
+results.persistenceSealed = sealed(() => { localStorage.getItem("x"); })
+  && sealed(() => { sessionStorage.getItem("x"); })
+  && sealed(() => { const request = indexedDB.open("__probe__"); request.onerror = () => {}; })
+  && sealed(() => { void caches.open("__probe__").catch(() => {}); });
 try { void window.parent.document.body; } catch { results.hostDomBlocked = true; }
 try { await fetch("https://example.com/"); } catch { results.fetchBlocked = true; }
 try { const socket = new WebSocket("wss://example.com/"); await new Promise((resolve) => { socket.onerror = resolve; setTimeout(resolve, 500); }); if (socket.readyState !== WebSocket.OPEN) results.websocketBlocked = true; socket.close(); } catch { results.websocketBlocked = true; }
@@ -33,8 +37,7 @@ window.napplet.identity.onChanged((pubkey) => {
   document.documentElement.dataset.identityLatest = pubkey;
   document.documentElement.dataset.identityChanges = String(Number(document.documentElement.dataset.identityChanges ?? "0") + 1);
 });
-await window.napplet.shell.ready();
-const required = ["identity", "outbox", "relay", "storage", "resource", "config", "theme", "intent", "inc", "link", "upload"];
+const required = ["shell", "identity", "outbox", "relay", "storage", "resource", "config", "theme", "intent", "inc", "link", "upload"];
 results.platformProfile = required.every((domain) => window.napplet.shell.supports(domain) && typeof window.napplet[domain] === "object");
 results.optionalAbsent = !window.napplet.shell.supports("notify") && window.napplet.notify === undefined;
 results.pubkey = await window.napplet.identity.getPublicKey();
@@ -54,11 +57,13 @@ try {
   results.resourceRevoked = revokeCalls === 1;
 } catch (error) { results.resourceError = error instanceof Error ? error.message : String(error); }
 const intentReceived = new Promise((resolve) => {
-  const handle = window.napplet.inc.on("napplet:fixture/open", (event) => { results.intentReceived = event.payload?.ok === true; handle.close(); resolve(); });
+  const handle = window.napplet.intent.onDelivery((delivery) => { results.intentReceived = delivery.payload?.ok === true; handle.close(); resolve(); });
 });
-const intentResult = await window.napplet.intent.invoke({ archetype: "fixture", action: "open", convention: "napplet:fixture/open", payload: { ok: true } });
-results.intentStructured = intentResult.ok === true && typeof intentResult.handler === "string" && typeof intentResult.windowId === "string";
+const intentResult = await window.napplet.intent.invoke("napplet:fixture/open", { payload: { ok: true } });
+results.intentStructured = intentResult.ok === true && typeof intentResult.handler === "string";
 await intentReceived;
+await window.napplet.shell.ready();
+results.shellReady = true;
 Object.assign(document.documentElement.dataset, Object.fromEntries(Object.entries(results).map(([key, value]) => [key, String(value)])));
 status.textContent = "ready";
 `;
@@ -77,7 +82,7 @@ export async function installFixture(
   const html = fixtureHtml(resourceUrl);
   const bytes = encoder.encode(html);
   const artifactHash = await sha256Hex(bytes);
-  const requires = ["identity", "outbox", "relay", "storage", "resource", "config", "theme", "intent", "inc", "link", "upload"];
+  const requires = ["shell", "identity", "outbox", "relay", "storage", "resource", "config", "theme", "intent", "inc", "link", "upload"];
   const tags = [
     ["d", FIXTURE_D_TAG],
     ["title", "Platform Fixture"],

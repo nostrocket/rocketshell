@@ -16,7 +16,7 @@ import {
   NappletWindowManager,
   PackageInstaller,
   SERVICE_WORKER_PROTOCOL_VERSION,
-  artifactResponse,
+  TrustedLocalInstallationError,
   installRemotePackage,
   parseWorkerRequest,
   rawArtifactResponse,
@@ -137,7 +137,9 @@ describe("package gateway", () => {
       tags: [["d", "hello/world"], ["x", fixture.artifactHash], ["R", "identity"], ["O", "theme"]],
       content: "A built-in local napplet",
     };
-    const installer = new PackageInstaller(store, { wiredDomains: WIRED_DOMAINS });
+    const denylisted = new PackageInstaller(store, { wiredDomains: WIRED_DOMAINS });
+    await expect(denylisted.installLocal(template, fixture.bytes)).rejects.toBeInstanceOf(TrustedLocalInstallationError);
+    const installer = new PackageInstaller(store, { wiredDomains: WIRED_DOMAINS, allowTrustedLocalTemplates: true });
     const installed = await installer.installLocal(template, fixture.bytes);
     expect(installed.provenance.type).toBe("local");
     if (installed.provenance.type !== "local") throw new Error("expected local provenance");
@@ -257,23 +259,47 @@ describe("package gateway", () => {
     expect(installed.artifact.bytes).toEqual(fixture.bytes);
   });
 
-  it("rejects unsafe artifact servers before network work", async () => {
+  it("rejects manifests with only insecure artifact server hints before network work", async () => {
     const fixture = await signedArtifact({ extraTags: [["server", "http://example.com/"]] });
     const fetcher = vi.fn(async () => new Response(fixture.bytes.slice().buffer));
     const error = await installRemotePackage(new MemoryPackageStore(), fixture.event, { fetch: fetcher as typeof fetch, wiredDomains: WIRED_DOMAINS }).catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(ArtifactFetchError);
-    expect((error as ArtifactFetchError).code).toBe("invalid-server");
+    expect((error as ArtifactFetchError).code).toBe("no-servers");
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("allows loopback HTTP artifact servers only when explicitly enabled", async () => {
-    const fixture = await signedArtifact({ extraTags: [["server", "http://127.0.0.1:9000/"]] });
+  it("uses shell fallback artifact servers when the manifest has no server tags", async () => {
+    const fixture = await signedArtifact();
     const fetcher = vi.fn(async () => new Response(fixture.bytes.slice().buffer));
     const store = new MemoryPackageStore();
-    await installRemotePackage(store, fixture.event, { fetch: fetcher as typeof fetch, allowHttpLocalhost: true, wiredDomains: WIRED_DOMAINS });
+    await expect(installRemotePackage(store, fixture.event, { fetch: fetcher as typeof fetch, wiredDomains: WIRED_DOMAINS }))
+      .rejects.toMatchObject({ code: "no-servers" });
+    expect(fetcher).not.toHaveBeenCalled();
+    const installed = await installRemotePackage(store, fixture.event, {
+      fetch: fetcher as typeof fetch,
+      fallbackServers: ["https://configured.example"],
+      wiredDomains: WIRED_DOMAINS,
+    });
+    expect(fetcher).toHaveBeenCalledWith("https://configured.example/" + fixture.artifactHash, expect.objectContaining({ credentials: "omit" }));
+    expect((await store.getActive(installed.catalogId))?.artifactHash).toBe(fixture.artifactHash);
+  });
+
+  it("allows loopback HTTP fallback artifact servers only when explicitly enabled", async () => {
+    const fixture = await signedArtifact();
+    const fetcher = vi.fn(async () => new Response(fixture.bytes.slice().buffer));
+    const store = new MemoryPackageStore();
+    await installRemotePackage(store, fixture.event, {
+      fetch: fetcher as typeof fetch,
+      fallbackServers: ["http://127.0.0.1:9000"],
+      allowHttpLocalhost: true,
+      wiredDomains: WIRED_DOMAINS,
+    });
     expect(fetcher).toHaveBeenCalledWith("http://127.0.0.1:9000/" + fixture.artifactHash, expect.objectContaining({ credentials: "omit" }));
-    await expect(installRemotePackage(new MemoryPackageStore(), fixture.event, { fetch: fetcher as typeof fetch, wiredDomains: WIRED_DOMAINS }))
-      .rejects.toBeInstanceOf(ArtifactFetchError);
+    await expect(installRemotePackage(new MemoryPackageStore(), fixture.event, {
+      fetch: fetcher as typeof fetch,
+      fallbackServers: ["http://127.0.0.1:9000"],
+      wiredDomains: WIRED_DOMAINS,
+    })).rejects.toBeInstanceOf(ArtifactFetchError);
   });
 
   it("accepts large single artifacts within the configured byte limit", async () => {
@@ -421,7 +447,7 @@ describe("package gateway", () => {
     const response = await routeNappletRequest(new Request("https://host.test" + url), "/project/", store);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe("text/html");
-    expect(response?.headers.get("content-security-policy")).toContain("connect-src 'none'");
+    expect(response?.headers.get("content-security-policy")).toBeNull();
     expect(response?.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response?.headers.get("access-control-allow-origin")).toBe("*");
     expect(new Uint8Array(await response!.arrayBuffer())).toEqual(fixture.bytes);
@@ -455,28 +481,24 @@ describe("package gateway", () => {
     const { installed } = await installFixture(store, { html });
     const raw = rawArtifactResponse(installed.artifact);
     expect(decoder.decode(new Uint8Array(await raw.arrayBuffer()))).toBe(html);
-    expect(raw.headers.get("content-security-policy")).toContain("connect-src 'none'");
+    expect(raw.headers.get("content-security-policy")).toBeNull();
 
-    const rendered = artifactResponse(installed.artifact, installed.namespacePrelude);
-    const renderedHtml = await rendered.text();
+    const { iframes } = stubDom();
+    const manager = new NappletWindowManager(store, {
+      register: vi.fn(), waitUntilReady: vi.fn(async () => {}), unregister: vi.fn(),
+    }, { append: vi.fn() } as unknown as HTMLElement, "/shell/");
+    await manager.create(installed.catalogId);
+    const renderedHtml = iframes[0]?.srcdoc ?? "";
     expect(renderedHtml).toContain("<h1>Hello</h1>");
-    expect(renderedHtml).toContain("<script nonce=");
-    expect(renderedHtml).toContain("Object.defineProperty(globalThis");
-    expect(renderedHtml).toContain("original.apply(console, args)");
-    expect(renderedHtml).toContain("[Circular]");
-    expect(renderedHtml).toContain("limits.total");
-    expect(renderedHtml).toContain("target.napplet");
+    expect(renderedHtml).toContain("content=\"default-src 'none'");
+    expect(renderedHtml).toContain("wasm-unsafe-eval");
+    expect(renderedHtml).not.toContain("__rocketshell.console");
+    expect(renderedHtml).not.toContain("original.apply(console, args)");
+    expect(renderedHtml).toContain("data-kehto-nip5d-injection");
     expect(renderedHtml).not.toContain("<base ");
     expect(renderedHtml).not.toContain("importmap");
-    expect(renderedHtml.indexOf("Object.defineProperty(globalThis")).toBeLessThan(renderedHtml.indexOf("__rocketshell.console"));
-    expect(renderedHtml.indexOf("__rocketshell.console")).toBeLessThan(renderedHtml.indexOf("target.napplet"));
-    expect(renderedHtml.indexOf("target.napplet")).toBeLessThan(renderedHtml.indexOf("<h1>Hello</h1>"));
-    const csp = rendered.headers.get("content-security-policy");
-    expect(csp).toContain("'nonce-");
-    expect(csp).toContain("'wasm-unsafe-eval'");
-    expect(csp?.split(/\s|;/)).not.toContain("'unsafe-eval'");
-    expect(csp).toContain("media-src 'self' blob: data:");
-    expect(csp).toContain("frame-src 'none'");
+    expect(renderedHtml.indexOf("data-kehto-nip5d-injection")).toBeLessThan(renderedHtml.indexOf("<h1>Hello</h1>"));
+    manager.close();
   });
 
   it("bumps the worker protocol to catalog identity and rejects legacy aggregate messages", () => {

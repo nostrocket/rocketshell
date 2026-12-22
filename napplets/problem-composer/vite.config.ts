@@ -1,5 +1,13 @@
+import { fileURLToPath } from "node:url";
 import { nip5aManifest } from "@napplet/vite-plugin";
 import { defineConfig } from "vitest/config";
+
+const markdownEditorSource = fileURLToPath(
+  new URL("../../packages/napplet-markdown-editor/src/index.ts", import.meta.url)
+);
+const markdownEditorStyles = fileURLToPath(
+  new URL("../../packages/napplet-markdown-editor/src/styles.css", import.meta.url)
+);
 
 /*
   One napplet, two composer conventions. NAP-INTENT is N:M: a single package may
@@ -9,7 +17,12 @@ import { defineConfig } from "vitest/config";
 */
 export default defineConfig({
   base: "./",
-  resolve: { conditions: ["source"] },
+  resolve: {
+    alias: {
+      "@platform/napplet-markdown-editor/styles.css": markdownEditorStyles,
+      "@platform/napplet-markdown-editor": markdownEditorSource
+    }
+  },
   plugins: [
     nip5aManifest({
       nappletType: "problem-composer",

@@ -1,4 +1,4 @@
-import { identity, inc, outbox, resource, storage, themeGet, themeOnChanged, type RelayEventResult } from "@napplet/sdk";
+import { identity, intent, outbox, resource, storage, themeGet, themeOnChanged, type RelayEventResult } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import { meritSlices } from "./distribution";
@@ -290,7 +290,10 @@ function handleRocketViewIntent(payload: unknown): void {
 
 function startIntentListener(): void {
   try {
-    intentSubscription = inc.on(ROCKET_VIEW_CONVENTION, (event) => handleRocketViewIntent(event.payload));
+    intentSubscription = intent.onDelivery((event) => {
+      if (event.convention !== ROCKET_VIEW_CONVENTION) return;
+      handleRocketViewIntent(event.payload);
+    });
   } catch (error) {
     console.warn("Rocket view intent subscription failed; the picker still works", { convention: ROCKET_VIEW_CONVENTION, error });
   }

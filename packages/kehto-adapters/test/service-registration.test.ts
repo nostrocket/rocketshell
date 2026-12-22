@@ -1,4 +1,4 @@
-import type { Runtime, ServiceHandler } from "@kehto/runtime";
+import type { RelayPlanningServiceHandler, Runtime, ServiceHandler } from "@kehto/runtime";
 import { describe, expect, it, vi } from "vitest";
 import { freshAdapters } from "./fresh.js";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
@@ -186,7 +186,7 @@ describe("core service lifecycle", () => {
 
     expect(send).toHaveBeenCalledWith({
       type: "outbox.resolveRelays.result", id: "plan",
-      plan: { relays: ["wss://declared.test/"], source: "nip65" }
+      plan: { relays: ["wss://declared.test/"], source: "cache" }
     });
     expect(publish).toHaveBeenCalledWith(
       ["wss://declared.test/"], expect.objectContaining({ content: "declared" }),
@@ -316,6 +316,54 @@ describe("core service lifecycle", () => {
     await vi.waitFor(() => expect(followsSend).toHaveBeenCalledOnce());
     expect(profileSend).toHaveBeenCalledWith({ type: "identity.getProfile.result", id: "profile", profile: { name: "alice", displayName: "Alice" } });
     expect(followsSend).toHaveBeenCalledWith({ type: "identity.getFollows.result", id: "follows", pubkeys: ["11".repeat(32), "22".repeat(32)] });
+    registration.close(); engine.shutdownNostrServices();
+  });
+  it("plans relay operations through shell tiers and enforces explicit relay hints", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const publish = vi.spyOn(engine.relayPool, "publish").mockImplementation(async (relays) => {
+      if (!Array.isArray(relays)) throw new Error("expected fixed relay list");
+      return relays.map((relay: string) => ({ from: relay, ok: true, message: "saved" }));
+    });
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: ["wss://read.example/"],
+      directWriteRelays: ["wss://write.example/"]
+    });
+    const relay = handlers.get("relay") as RelayPlanningServiceHandler;
+    expect(typeof relay.planRelayOperation).toBe("function");
+    expect(typeof relay.executeRelayOperation).toBe("function");
+
+    expect(relay.planRelayOperation("window-1", {
+      type: "relay.subscribe", id: "1", subId: "s1", filters: [{ kinds: [1] }], relay: "WSS://Public.Example:443/"
+    } as never)).toMatchObject({ operation: "subscribe", relayUrls: ["wss://public.example/"] });
+    for (const relayHint of ["ws://public.example/", "wss://127.0.0.1/", "wss://10.0.0.1/", "", 7]) {
+      expect(() => relay.planRelayOperation("window-1", {
+        type: "relay.subscribe", id: "1", subId: "s1", filters: [{ kinds: [1] }], relay: relayHint
+      } as never)).toThrow("invalid relay destination");
+    }
+
+    const publishPlan = relay.planRelayOperation("window-1", {
+      type: "relay.publish", id: "p1", relay: "wss://hidden.example/", event: { kind: 1 }
+    } as never);
+    expect(publishPlan).toMatchObject({ operation: "publish", relayUrls: ["wss://write.example/"] });
+    const queryPlan = relay.planRelayOperation("window-1", {
+      type: "relay.query", id: "q1", relay: "wss://hidden.example/", filters: [{ kinds: [1] }]
+    } as never);
+    expect(queryPlan).toMatchObject({ operation: "query", relayUrls: ["wss://read.example/"] });
+
+    const event = finalizeEvent({ kind: 1, created_at: 1, content: "relay", tags: [] }, generateSecretKey());
+    const signal = { aborted: false, addEventListener() {}, removeEventListener() {} };
+    const send = vi.fn();
+    relay.executeRelayOperation("window-1", {
+      type: "relay.publish", id: "p1", relay: "wss://hidden.example/", event
+    } as never, publishPlan, signal as never, send);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce(), { timeout: 1_500 });
+    expect(publish).toHaveBeenCalledWith(["wss://write.example/"], event, { retries: true, timeout: 4_000 });
+    expect(send).toHaveBeenCalledWith({ type: "relay.publish.result", id: "p1", ok: true, event, eventId: event.id });
     registration.close(); engine.shutdownNostrServices();
   });
 });

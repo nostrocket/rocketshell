@@ -58,10 +58,14 @@ describe("artifact server policy", () => {
     }
   });
 
-  it("fails remote install with a no-servers error for a parseable manifest without server tags", async () => {
+  it("uses configured fallback servers for manifests without server tags", async () => {
     const manifest = await manifestFor([]);
     expect(manifest.servers).toEqual([]);
     await expect(fetchVerifiedArtifact(manifest)).rejects.toMatchObject({ name: "ArtifactFetchError", code: "no-servers" });
+    const fetchImpl = (async () => bodyResponse(GOOD_BYTES)) as typeof fetch;
+    const result = await fetchVerifiedArtifact(manifest, { fetchImpl, fallbackServers: ["https://configured.example"] });
+    expect(result.server).toBe("https://configured.example");
+    expect(new TextDecoder().decode(result.bytes)).toContain("verified artifact");
   });
 
   it("rejects manifests whose only server hints violate URL policy", async () => {
@@ -69,14 +73,23 @@ describe("artifact server policy", () => {
     const bad = { ...manifest, servers: ["https://user:pass@blossom.example.com"] } as NappletManifest;
     await expect(fetchVerifiedArtifact(bad)).rejects.toMatchObject({ code: "invalid-server" });
     const http = await manifestFor(["http://blossom.example.com"]);
-    await expect(fetchVerifiedArtifact(http)).rejects.toMatchObject({ code: "invalid-server" });
+    expect(http.servers).toEqual([]);
+    expect(http.warnings.length).toBeGreaterThan(0);
+    await expect(fetchVerifiedArtifact(http)).rejects.toMatchObject({ code: "no-servers" });
+    const remoteHttp = { ...manifest, servers: ["http://blossom.example.com"] } as NappletManifest;
+    await expect(fetchVerifiedArtifact(remoteHttp)).rejects.toMatchObject({ code: "invalid-server" });
   });
 
-  it("allows localhost HTTP only when explicitly enabled", async () => {
-    const manifest = await manifestFor(["http://localhost:9000"]);
+  it("allows loopback fallback HTTP only when explicitly enabled", async () => {
+    const manifest = await manifestFor([]);
     const fetchImpl = (async () => bodyResponse(GOOD_BYTES)) as typeof fetch;
-    await expect(fetchVerifiedArtifact(manifest, { fetchImpl })).rejects.toMatchObject({ code: "invalid-server" });
-    const result = await fetchVerifiedArtifact(manifest, { fetchImpl, allowLocalhostHttp: true });
+    await expect(fetchVerifiedArtifact(manifest, { fetchImpl, fallbackServers: ["http://localhost:9000"] }))
+      .rejects.toMatchObject({ code: "invalid-server" });
+    const result = await fetchVerifiedArtifact(manifest, {
+      fetchImpl,
+      fallbackServers: ["http://localhost:9000"],
+      allowLocalhostHttp: true,
+    });
     expect(result.server).toBe("http://localhost:9000");
     expect(new TextDecoder().decode(result.bytes)).toContain("verified artifact");
   });

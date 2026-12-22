@@ -1,5 +1,6 @@
-import type { ShellAdapter } from "@kehto/shell";
-import type { ServiceHandler } from "@kehto/runtime";
+import type { NappletRevocation, PermissionAdapter, ShellAdapter } from "@kehto/shell";
+import type { NappletMessage } from "@napplet/core";
+import { createRelayEventResultWithHints, type ServiceHandler } from "@kehto/runtime";
 import type { AclCheckEvent } from "@kehto/runtime";
 import type { NostrEvent } from "applesauce-core/helpers/event";
 import type { Filter } from "applesauce-core/helpers/filter";
@@ -8,6 +9,7 @@ import { verifyEvent } from "nostr-tools/pure";
 import { relayPoolLike } from "./relay-pool-like.js";
 import { createRelayConfiguration, type PlatformRelayConfiguration } from "./relay-configuration.js";
 import { extractFiltersFromWorkerRequest } from "./worker-relay.js";
+import { decryptIncomingEvent } from "./incoming-decryption.js";
 
 export interface ShellAdapterOptions {
   readonly discoveryRelays: readonly string[];
@@ -20,6 +22,10 @@ export interface ShellAdapterOptions {
   readonly advertisedServices?: readonly string[];
   readonly onAclCheck?: (event: AclCheckEvent) => void;
   readonly onUnroutedMessage?: (info: { readonly type?: string; readonly origin: string; readonly reason: string }) => void;
+  readonly onNappletMessage?: (windowId: string, message: NappletMessage) => void;
+  readonly onNappletRevoked?: (revocation: NappletRevocation) => void;
+  readonly permissions?: PermissionAdapter;
+  readonly filterNappletMessage?: NonNullable<ShellAdapter["filterNappletMessage"]>;
   readonly relayConfiguration?: PlatformRelayConfiguration;
 }
 export type PlatformShellAdapter = ShellAdapter & { close(): void };
@@ -58,12 +64,20 @@ export function createPlatformShellAdapter(options: ShellAdapterOptions): Platfo
       getRelayPool: () => relayPoolLike,
       trackSubscription(key, cleanup) { subscriptions.get(key)?.(); subscriptions.set(key, cleanup); },
       untrackSubscription(key) { subscriptions.get(key)?.(); subscriptions.delete(key); },
-      openScopedRelay(windowId, relayUrl, subId, filters, sourceWindow) {
+      openScopedRelay(windowId, relayUrl, subId, filters, target) {
         scoped.get(windowId)?.close();
         const relay = relayPolicy.normalize(relayUrl, "explicit");
+        let queue: Promise<void> = Promise.resolve();
         const handle = openRelayStream(relayPool, ingress, [relay], validateFilters(filters as Filter[]), {
-          event: (event) => sourceWindow.postMessage(["EVENT", subId, event], "*"),
-          eose: () => sourceWindow.postMessage(["EOSE", subId], "*")
+          event: (event) => {
+            queue = queue.then(async () => {
+              const decrypted = await decryptIncomingEvent(event as NostrEvent);
+              if (decrypted) {
+                target.postMessage({ type: "relay.event", subId, result: createRelayEventResultWithHints(decrypted, [relay]) });
+              }
+            }).catch(() => {});
+          },
+          eose: () => { void queue.then(() => target.postMessage({ type: "relay.eose", subId })); }
         }, 15_000, telemetry);
         scoped.set(windowId, { relay, close: () => handle.close() });
       },
@@ -113,6 +127,10 @@ export function createPlatformShellAdapter(options: ShellAdapterOptions): Platfo
     ...(options.linkAvailable ? { link: { isAvailable: options.linkAvailable } } : {}),
     ...(options.onAclCheck ? { onAclCheck: options.onAclCheck } : {}),
     onUnroutedMessage: (info) => options.onUnroutedMessage?.(info),
+    ...(options.onNappletMessage ? { onNappletMessage: options.onNappletMessage } : {}),
+    ...(options.onNappletRevoked ? { onNappletRevoked: options.onNappletRevoked } : {}),
+    ...(options.permissions ? { permissions: options.permissions } : {}),
+    ...(options.filterNappletMessage ? { filterNappletMessage: options.filterNappletMessage } : {}),
     capabilities: {
       resolveEnvironment(_identity, available) {
         const domains = available.domains.filter((domain) => {

@@ -20,7 +20,7 @@ describe("resource policy fetch", () => {
     await expect(createPolicyFetch({ allowHttpLocalhost: true })("http://remote.example/a", { signal: new AbortController().signal })).rejects.toThrow("scheme denied");
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("follows a cross-origin HTTPS image redirect", async () => {
+  it("fetches HTTPS images with manual redirect policy and stripped credentials", async () => {
     const image = new Uint8Array([0xff, 0xd8, 0xff, 0xdb]);
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(image));
     vi.stubGlobal("fetch", fetchMock);
@@ -28,7 +28,7 @@ describe("resource policy fetch", () => {
     expect(response.headers.get("content-type")).toBe("image/jpeg");
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledWith(new URL("https://media.example/a"), expect.objectContaining({
-      redirect: "follow", credentials: "omit", referrerPolicy: "no-referrer"
+      redirect: "manual", credentials: "omit", referrerPolicy: "no-referrer"
     }));
   });
   it.each([

@@ -1,8 +1,12 @@
+import { isBlockedHostname } from "@project/platform-nap-contract";
+
 export type RelayContext = "discovery" | "read" | "write" | "explicit" | "auth";
 
 export interface RelayPolicyOptions {
   readonly allowInsecureLocalhost?: boolean;
   readonly allowInsecure?: boolean;
+  /** Explicit opt-in for local/private relay hosts; napplet requests never set this. */
+  readonly allowPrivateHosts?: boolean;
   readonly allow?: readonly string[];
   readonly deny?: readonly string[];
   readonly maximumRelays?: number;
@@ -18,6 +22,7 @@ export function createRelayPolicy(options: RelayPolicyOptions = {}): RelayPolicy
   const maximumRelays = options.maximumRelays ?? 10;
   const allowInsecureLocalhost = options.allowInsecureLocalhost ?? false;
   const allowInsecure = options.allowInsecure ?? false;
+  const allowPrivateHosts = options.allowPrivateHosts ?? (allowInsecureLocalhost || allowInsecure);
   const normalizeUnchecked = (raw: string): string => {
     let url: URL;
     try { url = new URL(raw); } catch { throw new Error("Malformed relay URL"); }
@@ -25,6 +30,7 @@ export function createRelayPolicy(options: RelayPolicyOptions = {}): RelayPolicy
     if (url.hash) throw new Error("Relay URL fragment forbidden");
     const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
     if (url.protocol !== "wss:" && !(url.protocol === "ws:" && (allowInsecure || (local && allowInsecureLocalhost)))) throw new Error("Relay scheme forbidden");
+    if (!allowPrivateHosts && isBlockedHostname(url.hostname)) throw new Error("Relay host blocked by policy");
     url.search = ""; url.hash = "";
     if ((url.protocol === "wss:" && url.port === "443") || (url.protocol === "ws:" && url.port === "80")) url.port = "";
     url.pathname = url.pathname.replace(/\/+$/, "") || "/";

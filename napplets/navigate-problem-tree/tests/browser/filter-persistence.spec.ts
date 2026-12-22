@@ -50,7 +50,7 @@ test("status filter remains active when navigating between parents", async ({ pa
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -83,7 +83,7 @@ test("title search filters leaf nodes and combines with status", async ({ page }
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -123,7 +123,7 @@ test("merit request action is absent", async ({ page }) => {
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async (request: unknown) => { invocations.push(request); return { ok: true, handled: true }; }
+          invoke: async (uri: string, options: unknown) => { invocations.push({ uri, options }); return { ok: true }; }
         }
       }
     });

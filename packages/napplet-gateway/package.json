@@ -12,9 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@kehto/shell": "0.20.0",
-    "@napplet/core": "0.31.1",
-    "@napplet/nap": "0.31.1",
+    "@kehto/shell": "0.40.0",
+    "@napplet/core": "0.46.0",
+    "@napplet/nap": "0.45.1",
     "@platform/napplet-manifest": "workspace:*",
     "@project/platform-nap-contract": "workspace:*",
     "nostr-tools": "2.24.0"

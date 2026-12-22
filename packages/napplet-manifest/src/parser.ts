@@ -1,4 +1,5 @@
 import { verifyEvent } from "nostr-tools/pure";
+import { decode as decodeNip19 } from "nostr-tools/nip19";
 import { LegacyManifestError, ManifestSignatureError, ManifestStructureError } from "./errors.js";
 import { isSha256Hex } from "./hashing.js";
 import { normalizeServerOrigin } from "./servers.js";
@@ -71,18 +72,85 @@ function detectLegacy(tags: readonly (readonly string[])[], content: string): vo
   }
 }
 
+const PERCENT_ENCODED_SEGMENT = /^(?:[A-Za-z0-9\-._~]|%[0-9A-Fa-f]{2})+$/;
+const NIP05_ADDRESS = /^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/;
+
+function decodeBech32Entity(value: string, type: "npub" | "naddr"): unknown {
+  try {
+    const decoded = decodeNip19(value);
+    return decoded.type === type ? decoded.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeCloneSegment(segment: string): string | undefined {
+  if (!PERCENT_ENCODED_SEGMENT.test(segment)) return undefined;
+  try {
+    const decoded = decodeURIComponent(segment);
+    return decoded.length > 0 ? decoded : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isNostrAuthorSegment(segment: string): boolean {
+  if (segment.startsWith("npub1")) {
+    const pubkey = decodeBech32Entity(segment, "npub");
+    return typeof pubkey === "string" && /^[a-f0-9]{64}$/.test(pubkey);
+  }
+  const decoded = decodeCloneSegment(segment) ?? segment;
+  return NIP05_ADDRESS.test(decoded);
+}
+
+function isRelayHintSegment(segment: string): boolean {
+  const decoded = decodeCloneSegment(segment);
+  if (decoded === undefined || decoded.includes("?") || decoded.includes("#")) return false;
+  try {
+    const url = new URL(decoded.includes("://") ? decoded : "wss://" + decoded);
+    return (url.protocol === "wss:" || url.protocol === "ws:") && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** NIP-34 Nostr clone URL format: naddr form or npub/nip05 with optional relay hint. */
+function isNostrCloneSource(value: string): boolean {
+  if (!value.startsWith("nostr://")) return false;
+  const rest = value.slice("nostr://".length);
+  if (rest.length === 0 || rest.includes("?") || rest.includes("#")) return false;
+  const segments = rest.split("/");
+  if (segments.some((segment) => segment.length === 0)) return false;
+  if (segments.length === 1) {
+    const naddr = decodeBech32Entity(segments[0] as string, "naddr") as { kind?: unknown; identifier?: unknown } | undefined;
+    return naddr !== undefined
+      && naddr.kind === 30617
+      && typeof naddr.identifier === "string"
+      && naddr.identifier.length > 0;
+  }
+  if (segments.length === 2) {
+    return isNostrAuthorSegment(segments[0] as string)
+      && decodeCloneSegment(segments[1] as string) !== undefined;
+  }
+  if (segments.length === 3) {
+    return isNostrAuthorSegment(segments[0] as string)
+      && isRelayHintSegment(segments[1] as string)
+      && decodeCloneSegment(segments[2] as string) !== undefined;
+  }
+  return false;
+}
+
 function isSourceLocation(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0) return false;
   if (/^[a-z]:[\\/]/i.test(value)) return false;
+  if (value.startsWith("nostr://")) return isNostrCloneSource(value);
   try {
     const url = new URL(value);
     const protocol = url.protocol;
     if (protocol === "http:" || protocol === "https:" || protocol === "ssh:" || protocol === "git:") {
       return url.hostname.length > 0;
     }
-    if (protocol === "nostr:") {
-      return value.startsWith("nostr://") && value.length > "nostr://".length;
-    }
+    if (protocol === "nostr:") return false;
     if (protocol === "file:") return false;
     if (value.includes("://")) return false;
   } catch {

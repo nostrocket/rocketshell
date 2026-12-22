@@ -312,6 +312,25 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
     return root;
   };
 
+  const insecureHttpSection = (): HTMLElement => {
+    const { root, content } = section(
+      "Local plaintext HTTP",
+      "Allow resource, link, and package requests to loopback HTTP addresses. Leave this off except for local development or testing."
+    );
+    const label = element("label", "settings-check");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = platform.settings.get().allowInsecureHttp;
+    input.addEventListener("change", () => {
+      platform.settings.update({ allowInsecureHttp: input.checked });
+      setStatus(input.checked ? "Local plaintext HTTP enabled." : "Local plaintext HTTP disabled.", "success");
+      render();
+    });
+    label.append(input, element("span", undefined, "Allow loopback http:// requests"));
+    content.append(label);
+    return root;
+  };
+
   const accountRelaySection = (): HTMLElement => accountSection({
     title: "Your relays",
     hint: "Your published NIP-65 list. Editing it signs and publishes a new kind 10002 event.",
@@ -371,7 +390,7 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
     body.replaceChildren();
     if (activeTab === "appearance") body.append(appearanceSection());
     else if (activeTab === "relays") body.append(accountRelaySection(), localListSection("backupRelays"), localListSection("lookupRelays"));
-    else body.append(accountServerSection(), localListSection("backupBlossomServers"));
+    else body.append(accountServerSection(), localListSection("backupBlossomServers"), insecureHttpSection());
   };
 
   return {

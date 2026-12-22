@@ -97,6 +97,36 @@ describe("reactive relay sources", () => {
     await expect(settle(writeRelays$)).resolves.toEqual(["wss://backup.test/"]);
   });
 
+  it("keeps HTTPS and loopback Blossom servers in the settings fallback", async () => {
+    const { blossomServers$, fallbackBlossomServers$ } = await freshServices();
+    fallbackBlossomServers$.next([
+      "https://blossom.primal.net",
+      "http://127.0.0.1:4173/mock-blossom",
+      "http://blossom.insecure.test/",
+      "wss://relay.test/"
+    ]);
+    await expect(settle(blossomServers$)).resolves.toEqual([
+      "https://blossom.primal.net",
+      "http://127.0.0.1:4173/mock-blossom"
+    ]);
+  });
+
+  it("prefers usable BUD-03 server lists over the settings fallback", async () => {
+    const { accountManager, blossomServers$, fallbackBlossomServers$, ingress } = await freshServices();
+    fallbackBlossomServers$.next(["https://blossom.primal.net"]);
+    const secret = generateSecretKey();
+    const mailbox = finalizeEvent({ kind: 10_002, created_at: 1, content: "", tags: [["r", "wss://own.test/"]] }, secret);
+    const servers = finalizeEvent({
+      kind: 10_063, created_at: 1, content: "",
+      tags: [["server", "https://blossom.example/"], ["server", "http://10.0.0.2/"]]
+    }, secret);
+    ingress.admit(mailbox, "local:test");
+    ingress.admit(servers, "local:test");
+    accountManager.addAccount(ReadonlyAccount.fromPubkey(mailbox.pubkey) as never);
+    accountManager.setActive(accountManager.accounts[0]!.id);
+    await expect(settle(blossomServers$)).resolves.toEqual(["https://blossom.example"]);
+  });
+
   it("tracks a newer list published for the same account", async () => {
     const { accountManager, fallbackRelays$, ingress, outboxes$ } = await freshServices();
     fallbackRelays$.next([]);

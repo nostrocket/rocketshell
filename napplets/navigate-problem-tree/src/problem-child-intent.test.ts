@@ -6,14 +6,11 @@ import {
 
 describe("problem child intent", () => {
   it("opens a child composer without replacing the tree", async () => {
-    const invoke = vi.fn().mockResolvedValue({ ok: true, handled: true });
+    const invoke = vi.fn().mockResolvedValue({ ok: true });
     const problemId = "a".repeat(64);
     await openAdjacentProblemChildComposer({ invoke }, problemId);
     expect(invoke).toHaveBeenCalledOnce();
-    expect(invoke).toHaveBeenCalledWith({
-      archetype: "composer",
-      action: PROBLEM_CHILD_ACTION,
-      convention: PROBLEM_CHILD_CONVENTION,
+    expect(invoke).toHaveBeenCalledWith(PROBLEM_CHILD_CONVENTION, {
       payload: { problemId },
       behavior: { focus: false, reuse: true }
     });
@@ -37,14 +34,13 @@ describe("problem child intent", () => {
 
 describe("problem viewer intent", () => {
   it("dispatches the selected revision without replacing the DAG", async () => {
-    const open = vi.fn().mockResolvedValue({ ok: true, handled: true });
-    await openProblemViewer({ open }, "a".repeat(64));
-    expect(open).toHaveBeenCalledOnce();
-    expect(open).toHaveBeenCalledWith(
-      "note",
-      { target: { type: "event", id: "a".repeat(64) } },
-      { convention: PROBLEM_VIEWER_CONVENTION, behavior: { focus: false, reuse: true } }
-    );
+    const invoke = vi.fn().mockResolvedValue({ ok: true });
+    await openProblemViewer({ invoke }, "a".repeat(64));
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith(PROBLEM_VIEWER_CONVENTION, {
+      payload: { target: { type: "event", id: "a".repeat(64) } },
+      behavior: { focus: false, reuse: true }
+    });
   });
 
   it("requires an open handler for the note convention", () => {

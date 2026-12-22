@@ -808,6 +808,87 @@ p { margin: 0; }
 .settings-status[data-state="success"] { color: var(--accent); }
 .settings-status[data-state="error"] { color: var(--danger); }
 
+.settings-check { display: flex; align-items: center; gap: .5rem; font-size: .76rem; }
+.settings-check input { width: 1rem; height: 1rem; accent-color: var(--accent); }
+
+.napplet-settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, .55);
+  backdrop-filter: blur(4px);
+}
+.napplet-settings-dialog {
+  width: min(34rem, 100%);
+  max-height: min(46rem, calc(100vh - 2rem));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: .75rem;
+  background: var(--surface-raised, var(--surface));
+  color: var(--text);
+  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, .45);
+}
+.napplet-settings-header { padding: 1rem 1.1rem .65rem; border-bottom: 1px solid var(--hairline); }
+.napplet-settings-header h2 { margin: 0; font-size: .98rem; font-weight: 720; }
+.napplet-settings-fields { overflow-y: auto; padding: .75rem 1.1rem; display: grid; gap: .75rem; }
+.napplet-settings-section { display: grid; gap: .5rem; padding-bottom: .65rem; border-bottom: 1px solid var(--hairline); }
+.napplet-settings-section:last-child { border-bottom: 0; padding-bottom: 0; }
+.napplet-settings-section h3 { margin: 0; font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.napplet-settings-field { display: grid; gap: .28rem; }
+.napplet-settings-field label { font-size: .76rem; font-weight: 650; }
+.napplet-settings-field input[type="text"],
+.napplet-settings-field input[type="number"],
+.napplet-settings-field input[type="password"],
+.napplet-settings-field select,
+.napplet-settings-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: .42rem .55rem;
+  border: 1px solid var(--hairline);
+  border-radius: .45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .76rem;
+}
+.napplet-settings-field textarea { min-height: 4.5rem; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.napplet-settings-description { margin: 0; color: var(--muted); font-size: .68rem; line-height: 1.4; white-space: pre-wrap; }
+.napplet-settings-error { margin: 0; color: var(--danger); font-size: .68rem; }
+.napplet-settings-warning { margin: 0; color: var(--warning); font-size: .68rem; }
+.napplet-settings-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; padding: .8rem 1.1rem; border-top: 1px solid var(--hairline); }
+.napplet-settings-footer button,
+.link-prompt-actions button {
+  padding: .4rem .8rem;
+  border: 1px solid var(--hairline);
+  border-radius: .45rem;
+  background: var(--control);
+  color: var(--text);
+  font-size: .74rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.napplet-settings-footer button:hover,
+.link-prompt-actions button:hover { background: var(--control-hover); }
+.napplet-settings-footer button.primary,
+.link-prompt-actions button.link-prompt-allow { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.link-prompt-section { display: grid; gap: .18rem; }
+.link-prompt-section h3 { margin: 0; font-size: .76rem; font-weight: 680; }
+.link-prompt-section p { margin: 0; font-size: .74rem; line-height: 1.45; overflow-wrap: anywhere; }
+.link-prompt-identity { font-weight: 680; }
+.link-prompt-meta, .link-prompt-url { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .68rem !important; }
+.link-prompt-host { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .72rem !important; }
+.link-prompt-warning { color: var(--warning); font-size: .7rem !important; }
+.link-prompt-label { padding: .4rem .55rem; border-left: 2px solid var(--hairline); background: var(--surface); font-style: italic; }
+.link-prompt-actions { justify-content: flex-end; }
+.upload-consent-preview { max-width: 100%; max-height: 14rem; border: 1px solid var(--hairline); border-radius: .45rem; object-fit: contain; }
+.upload-consent-preview-text { max-height: 10rem; overflow: auto; margin: 0; padding: .5rem; border: 1px solid var(--hairline); border-radius: .45rem; background: var(--surface); font-size: .7rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 @media (max-width: 36rem) {
   #settings-panel { top: calc(var(--bar-height) + .5rem); width: calc(100vw - 1rem); max-height: calc(100vh - var(--bar-height) - 1.5rem); }
   .settings-tabs { overflow-x: auto; }

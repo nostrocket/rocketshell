@@ -1,4 +1,4 @@
-import { identity, inc, outbox, resource, storage, themeGet, themeOnChanged, type NostrEvent, type Subscription } from "@napplet/sdk";
+import { identity, intent, outbox, resource, storage, themeGet, themeOnChanged, type NostrEvent, type Subscription } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import "./selector.css";
@@ -271,10 +271,11 @@ document.addEventListener("pointerdown", (event) => {
 });
 
 try {
-  intentSubscription = inc.on(MERIT_REQUEST_CONVENTION, (event) => {
+  intentSubscription = intent.onDelivery((event) => {
+    if (event.convention !== MERIT_REQUEST_CONVENTION) return;
     const payload = parseMeritRequestPayload(event.payload);
     if (!payload) {
-      console.warn("Merit request intent payload rejected", { convention: event.topic });
+      console.warn("Merit request intent payload rejected", { convention: event.convention });
       showStatus("Problem tracker sent invalid merit request context.", true);
       return;
     }

@@ -1,23 +1,27 @@
 import { createShellBridge, originRegistry, type ShellBridge } from "@kehto/shell";
-import { createHostAuditTrail, createIntentPreferenceStore, createShellSettingsStore, createStorageConfigStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, seedShellRelays, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
-import { createManifestResolver, createPlatformShellAdapter, createRelayConfiguration, registerCoreServices, toKehtoOriginIdentity, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
-import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, type CreateWindowOptions, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
+import { createHostAuditTrail, createIntentPreferenceStore, createLinkDecisionStore, createOutboxPublishAllowanceStore, createShellSettingsStore, createStorageConfigStore, createUploadAllowanceStore, registerCoreHostServices, registerIntentService, registerLinkService, registerResourceService, registerUploadService, seedShellRelays, type ShellSettings, type ShellSettingsStore } from "@platform/host-services";
+import { createManifestResolver, createPermissionPrincipal, createPlatformPermissionAdapter, createPlatformShellAdapter, createRelayConfiguration, normalizeOutboundNappletMessage, registerCoreServices, toKehtoOriginIdentity, type PlatformRelayConfiguration } from "@platform/kehto-adapters";
+import { IndexedDbPackageStore, NappletWindowManager, installRemotePackage, shouldDropNappletMessage, type CreateWindowOptions, type PackageStore, type WindowBridge, type WindowIdentity } from "@platform/napplet-gateway";
 import { computeCatalogId, verifyManifestEvent } from "@platform/napplet-manifest";
 import {
-  MAILBOX_LIST_KIND, accounts, blossomServers$, createAccountListEditor, fallbackBlossomServers$,
+  MAILBOX_LIST_KIND, accounts, blossomServers$, createAccountListEditor, eventStore, fallbackBlossomServers$,
   fallbackLookupRelays$, fallbackRelays$, publisher, relayListPublishTargets, relayPolicy,
   shutdownNostrServices, startNostrPersistence, telemetry, type AccountListEditor
 } from "@platform/nostr-engine";
 import type { Subscription } from "rxjs";
-import { PLATFORM_REQUIRED_DOMAINS, type PlatformMetricRecord } from "@project/platform-nap-contract";
+import { REQUIRED_DOMAINS, type PlatformMetricRecord } from "@project/platform-nap-contract";
 import { installFixture } from "./fixture.js";
+import { openNappletSettingsModal } from "./napplet-settings-modal.js";
+import { openLinkPrompt } from "./link-prompt.js";
+import { openUploadConsent } from "./upload-consent.js";
+import { openOutboxConsent } from "./outbox-consent.js";
 import { createReadyRegistry } from "./ready-registry.js";
 import { coordinateServiceWorkerUpdates, recordWorkerProtocolFailure } from "./service-worker-update.js";
 import { PlatformMetadataStore } from "./platform-metadata.js";
 import { resolveNappletDomains } from "./domain-environment.js";
 import { dockLauncherFromManifest, type DockLauncher } from "./dock-launchers.js";
 import { installBuiltInNapplets } from "./built-in-napplets.js";
-import { createNappletConsoleStore, parseNappletConsoleMessage, type NappletConsoleStore } from "./napplet-console-store.js";
+import { createNappletConsoleStore, type NappletConsoleStore } from "./napplet-console-store.js";
 import { settleServiceWorkerStartup } from "./service-worker-startup.js";
 
 declare const __SHELL_BUILD_ID__: string;
@@ -31,22 +35,57 @@ const SEEDED_DEFAULT_RELAYS = [HYPERGOLIC_RELAY] as const;
 const DEFAULT_BLOSSOM_SERVERS = ["https://blossom.primal.net"] as const;
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 
+const interposedRegistries = new WeakSet<object>();
+
+/** Shell-owned outbound wire projection for dependency gaps (RL-04, ST-03). */
+function installOutboundInterposition(): void {
+  if (interposedRegistries.has(originRegistry)) return;
+  interposedRegistries.add(originRegistry);
+  const originalPost = originRegistry.postToNapplet.bind(originRegistry);
+  originRegistry.postToNapplet = (windowId, message) => originalPost(windowId, normalizeOutboundNappletMessage(message));
+}
+
 /** Seed values for a first run; from then on the settings panel owns these lists. */
 export const DEFAULT_SHELL_SETTINGS: ShellSettings = {
   theme: "system",
   backupRelays: [...DEFAULT_NETWORK_RELAYS],
   lookupRelays: [...DEFAULT_DISCOVERY_RELAYS],
-  backupBlossomServers: [...DEFAULT_BLOSSOM_SERVERS]
+  backupBlossomServers: [...DEFAULT_BLOSSOM_SERVERS],
+  allowInsecureHttp: false
 };
 
 class BrowserWindowBridge implements WindowBridge {
   readonly #ready = createReadyRegistry();
-  constructor(private readonly shell: ShellBridge, private readonly wiredDomains: ReadonlySet<string>, private readonly wiredServices: ReadonlySet<string>, private readonly consoleStore: NappletConsoleStore) {}
-  register(identity: WindowIdentity): void {
-    // Explicit Kehto 0.20 boundary mapping: its origin registry names the opaque
+  readonly #admissions = new Map<string, "pending" | "ready" | "failed">();
+  readonly #domains = new Map<string, readonly string[]>();
+  constructor(
+    private readonly shell: ShellBridge,
+    private readonly packageStore: PackageStore,
+    private readonly wiredDomains: ReadonlySet<string>,
+    private readonly wiredServices: ReadonlySet<string>,
+    private readonly consoleStore: NappletConsoleStore,
+    private readonly onRevoked: (windowId: string) => void
+  ) {}
+  async register(identity: WindowIdentity): Promise<void> {
+    const installation = await this.packageStore.getActive(identity.catalogId);
+    const manifest = installation?.manifest;
+    const permissionPrincipal = createPermissionPrincipal({
+      kind: identity.kind,
+      catalogId: identity.catalogId,
+      artifactHash: identity.artifactHash,
+      provenanceType: installation?.provenance.type === "remote" ? "remote" : "local",
+      ...(manifest?.pubkey !== undefined ? { pubkey: manifest.pubkey } : {}),
+      ...(manifest?.eventId !== undefined ? { eventId: manifest.eventId } : {}),
+      ...(identity.dTag !== undefined ? { dTag: identity.dTag } : {})
+    });
+    // Explicit Kehto boundary mapping: its origin registry names the opaque
     // catalog identifier "dTag" and the verified artifact hash "aggregateHash".
     const boundary = toKehtoOriginIdentity({ catalogId: identity.catalogId, artifactHash: identity.artifactHash });
-    originRegistry.register(identity.source, identity.windowId, { dTag: boundary.dTag, aggregateHash: boundary.aggregateHash });
+    originRegistry.register(identity.source, identity.windowId, {
+      dTag: boundary.dTag,
+      aggregateHash: boundary.aggregateHash,
+      permissionPrincipal
+    });
     const resolved = resolveNappletDomains(identity, this.wiredDomains);
     if (resolved.missingRequiredDomains.length > 0) {
       throw new Error(`Missing required Napplet domains: ${resolved.missingRequiredDomains.join(", ")}`);
@@ -55,20 +94,63 @@ class BrowserWindowBridge implements WindowBridge {
       capabilities: { domains: resolved.exposedDomains },
       services: resolved.exposedDomains.filter((domain) => this.wiredServices.has(domain))
     });
+    this.#domains.set(identity.windowId, resolved.exposedDomains);
     this.#ready.register(identity.windowId);
+  }
+  /** Establish the runtime permission session before any deferred envelope is dispatched. */
+  admit(windowId: string): void {
+    if (this.#admissions.has(windowId)) return;
+    const permissions = this.shell.runtime.permissions;
+    if (!permissions) {
+      this.#admissions.set(windowId, "ready");
+      return;
+    }
+    const domains = this.#domains.get(windowId) ?? [];
+    this.#admissions.set(windowId, "pending");
+    void permissions.admit(windowId, { available: domains, required: domains, optional: [] }).then((admission) => {
+      if (this.#admissions.get(windowId) !== "pending") return;
+      if (admission.status !== "admitted") {
+        this.#admissions.set(windowId, "failed");
+        console.warn("[shell] Napplet permission admission failed", { windowId, status: admission.status });
+        return;
+      }
+      this.#admissions.set(windowId, "ready");
+      this.shell.releaseDeferred(windowId);
+    }).catch((error: unknown) => {
+      if (this.#admissions.get(windowId) !== "pending") return;
+      this.#admissions.set(windowId, "failed");
+      console.warn("[shell] Napplet permission admission failed", { windowId, error });
+    });
+  }
+  messageDecision(windowId: string): "dispatch" | "defer" | "drop" {
+    const status = this.#admissions.get(windowId);
+    if (status === "ready") return "dispatch";
+    if (status === "failed") return "drop";
+    return "defer";
   }
   waitUntilReady(identity: WindowIdentity): Promise<void> {
     return this.#ready.wait(identity.windowId);
   }
-  accept(event: MessageEvent): void {
-    if (!event.data || typeof event.data !== "object" || event.data.type !== "shell.ready") return;
-    const windowId = event.source ? originRegistry.getWindowId(event.source as Window) : undefined;
-    if (!windowId) return;
-    this.#ready.resolve(windowId);
+  observeFrame(iframe: HTMLIFrameElement, windowId: string): () => void {
+    return this.shell.observeFrame(iframe, windowId);
+  }
+  receiveNappletMessage(windowId: string, message: { readonly type?: string }): void {
+    // NAP-SHELL readiness arrives on the bound NIP-5D port, not window message.
+    if (message?.type === "shell.ready") this.#ready.resolve(windowId);
+  }
+  handleRevoked(windowId: string): void {
+    this.#ready.remove(windowId);
+    this.#admissions.delete(windowId);
+    this.#domains.delete(windowId);
+    this.consoleStore.remove(windowId);
+    this.onRevoked(windowId);
   }
   unregister(windowId: string): void {
     this.#ready.remove(windowId);
+    this.#admissions.delete(windowId);
+    this.#domains.delete(windowId);
     this.consoleStore.remove(windowId);
+    try { this.shell.revokeNapplet(windowId, "host"); } catch { /* already revoked */ }
     this.shell.runtime.destroyWindow(windowId);
     this.shell.runtime.sessionRegistry.unregister(windowId);
     originRegistry.unregister(windowId);
@@ -96,11 +178,13 @@ export interface BrowserPlatform {
   readonly accountLists: AccountListEditor;
   /** Broadcasts the resolved theme to open napplets over the NAP bridge. */
   publishTheme(theme: { readonly background: string; readonly text: string; readonly primary: string }): void;
+  /** Delivers a restored intent to a napplet over its NIP-5D port. */
+  deliverIntent(windowId: string, launch: { readonly sender: string; readonly convention: string; readonly payload?: unknown }): boolean;
   close(): Promise<void>;
 }
 
 export async function createBrowserPlatform(container: HTMLElement): Promise<BrowserPlatform> {
-  const allowLocalPlaintext = import.meta.env.DEV || location.hostname === "localhost" || location.hostname === "127.0.0.1" || location.hostname === "[::1]";
+  installOutboundInterposition();
   const settings = createShellSettingsStore(localStorage, DEFAULT_SHELL_SETTINGS);
   seedShellRelays(localStorage, settings, SEEDED_DEFAULT_RELAYS);
   const metadataStore = await PlatformMetadataStore.open();
@@ -115,6 +199,8 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
   const readRelays = relayConfiguration.values("super");
   const writeRelays = relayConfiguration.values("outbox");
   let windows: NappletWindowManager | undefined;
+  let windowBridge: BrowserWindowBridge | undefined;
+  let pushInitialState: (windowId: string) => void = () => {};
   const audit = createHostAuditTrail({ telemetry: telemetry });
   const adapter = createPlatformShellAdapter({
     discoveryRelays, readRelays, writeRelays, relayConfiguration,
@@ -123,25 +209,91 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     linkAvailable: () => true,
     advertisedServices: ["outbox", "config", "resource", "intent", "link"],
     onAclCheck: (event) => audit.recordAcl(event),
-    onUnroutedMessage: (info) => audit.recordUnrouted(info)
+    onUnroutedMessage: (info) => audit.recordUnrouted(info),
+    permissions: createPlatformPermissionAdapter(),
+    filterNappletMessage: (windowId, message) => {
+      if (shouldDropNappletMessage(message)) return "drop";
+      return windowBridge?.messageDecision(windowId) ?? "defer";
+    },
+    onNappletMessage: (windowId, message) => {
+      windowBridge?.admit(windowId);
+      windowBridge?.receiveNappletMessage(windowId, message);
+      pushInitialState(windowId);
+    },
+    onNappletRevoked: (revocation) => windowBridge?.handleRevoked(revocation.windowId)
   });
   const shell = createShellBridge(adapter);
-  const coreServices = registerCoreServices(shell, {
-    discoveryRelays, directReadRelays: readRelays, directWriteRelays: writeRelays, relayConfiguration
+  const broadcastToDomain = (domain: string, envelope: unknown): void => {
+    for (const windowId of windows?.listWindowIds() ?? []) {
+      const managed = windows?.findByWindowId(windowId);
+      if (!managed?.identity.exposedDomains.includes(domain)) continue;
+      originRegistry.postToNapplet(windowId, envelope);
+    }
+  };
+  const broadcastToWindow = (windowId: string, domain: string, envelope: unknown): void => {
+    const managed = windows?.findByWindowId(windowId);
+    if (!managed?.identity.exposedDomains.includes(domain)) return;
+    originRegistry.postToNapplet(windowId, envelope);
+  };
+  const resolveRequester = async (windowId: string) => {
+    const identity = windows?.findByWindowId(windowId)?.identity;
+    if (!identity) return undefined;
+    const record = await packageStore.getActive(identity.catalogId).catch(() => undefined);
+    const author = record && "pubkey" in record.manifest && typeof record.manifest.pubkey === "string"
+      ? record.manifest.pubkey : undefined;
+    return {
+      ...(record?.manifest.title ? { title: record.manifest.title } : identity.dTag ? { title: identity.dTag } : {}),
+      catalogId: identity.catalogId,
+      artifactHash: identity.artifactHash,
+      ...(author ? { author } : {})
+    };
+  };
+  const outboxAllowances = createOutboxPublishAllowanceStore(localStorage);
+  const outboxScopeKey = (windowId: string): string => {
+    const identity = windows?.findByWindowId(windowId)?.identity;
+    return identity ? identity.catalogId + ":" + identity.artifactHash : windowId;
+  };
+  const coreServices = registerCoreServices({
+    runtime: shell.runtime,
+    publishIdentityChanged: (pubkey) => broadcastToDomain("identity", { type: "identity.changed", pubkey })
+  }, {
+    discoveryRelays, directReadRelays: readRelays, directWriteRelays: writeRelays, relayConfiguration,
+    requestOutboxPublishConsent: async (context) => {
+      const scope = outboxScopeKey(context.windowId);
+      if (outboxAllowances.has(scope)) return true;
+      const requester = await resolveRequester(context.windowId);
+      const choice = await openOutboxConsent({
+        ...context,
+        ...(requester === undefined ? {} : { requester })
+      }, window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if (choice === "allow-napplet") outboxAllowances.allow(scope);
+      return choice !== "deny";
+    }
   });
+  const settingsOpenTimes = new Map<string, number>();
+  let closeNappletSettings: (() => void) | undefined;
   const hostServices = registerCoreHostServices(shell.runtime, {
-    openSettings: (_windowId, section, context) => {
-      const input = window.prompt(`Edit Napplet settings${section ? ` (${section})` : ""} as JSON`, JSON.stringify(context.values, null, 2));
-      if (input === null) return;
-      try {
-        const parsed: unknown = JSON.parse(input);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Settings must be a JSON object");
-        context.commit(parsed as Parameters<typeof context.commit>[0]);
-      } catch (error) {
-        window.alert(error instanceof Error ? error.message : "Invalid settings");
-      }
+    openSettings: (windowId, section, context) => {
+      const identity = windows?.findByWindowId(windowId)?.identity;
+      if (!identity) return;
+      // Honor openSettings only for the focused napplet and rate-limit repeats.
+      if (windows?.focusedWindowId !== windowId) return;
+      const now = Date.now();
+      if (now - (settingsOpenTimes.get(windowId) ?? 0) < 1_000) return;
+      settingsOpenTimes.set(windowId, now);
+      void packageStore.getActive(identity.catalogId).then((record) => {
+        closeNappletSettings?.();
+        closeNappletSettings = openNappletSettingsModal({
+          title: record?.manifest.title ?? identity.dTag ?? identity.catalogId,
+          schema: context.schema as unknown as Record<string, unknown>,
+          values: context.values,
+          ...(section === undefined ? {} : { section }),
+          commit: context.commit,
+          reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        });
+      }).catch(() => { /* window closed before settings opened */ });
     },
-    publishTheme: (theme) => shell.publishTheme(theme),
+    publishTheme: (theme) => broadcastToDomain("theme", { type: "theme.changed", theme }),
     configStore: createStorageConfigStore(localStorage),
     resolveConfigScope: (windowId) => {
       const identity = windows?.findByWindowId(windowId)?.identity;
@@ -149,29 +301,73 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
       return `${accounts.publicKey || "signed-out"}:${identity.catalogId}:${identity.artifactHash}`;
     }
   });
-  registerResourceService(shell.runtime, {
-    allowHttpLocalhost: allowLocalPlaintext,
-    maximumBytes: MAX_MEDIA_BYTES,
-    telemetry: telemetry
-  });
+  let currentBlossomServers: readonly string[] = [...initial.backupBlossomServers];
+  const resourcePolicy = {
+    get allowHttpLocalhost() { return settings.get().allowInsecureHttp; },
+    getBlossomServers: () => currentBlossomServers,
+    resolveNostrEvent: async (reference: { readonly eventId?: string; readonly pubkey?: string }) => {
+      if (reference.eventId) return eventStore.getEvent(reference.eventId);
+      if (reference.pubkey) return eventStore.getReplaceable(0, reference.pubkey);
+      return undefined;
+    },
+    telemetry
+  };
+  registerResourceService(shell.runtime, resourcePolicy);
+  const linkDecisions = createLinkDecisionStore(localStorage);
+  const openExternalUrl = (url: URL): boolean => {
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = url.href;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.style.display = "none";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  };
   registerLinkService(shell.runtime, {
-    allowHttpLocalhost: allowLocalPlaintext,
-    confirm: (_windowId, url) => window.confirm(`Open ${url.href} in a new tab?`),
-    openExternal: (url) => window.open(url.href, "_blank", "noopener,noreferrer") !== null
+    get allowHttpLocalhost() { return settings.get().allowInsecureHttp; },
+    openExternal: openExternalUrl,
+    decisionStore: linkDecisions,
+    scopeKey: (windowId) => {
+      const identity = windows?.findByWindowId(windowId)?.identity;
+      return identity ? identity.catalogId + ":" + identity.artifactHash : windowId;
+    },
+    getIdentity: (windowId) => resolveRequester(windowId),
+    prompt: (context) => openLinkPrompt(context, window.matchMedia("(prefers-reduced-motion: reduce)").matches)
   });
-  const wiredDomains = new Set<string>(PLATFORM_REQUIRED_DOMAINS);
+  const wiredDomains = new Set<string>(REQUIRED_DOMAINS);
   const wiredServices = new Set(["outbox", "config", "resource", "intent", "link"]);
   // Always wired: the server list is now editable, so gating the domain on startup state would leave
   // napplets opened before the first edit permanently without upload access.
+  const uploadAllowances = createUploadAllowanceStore(localStorage);
   const uploads = registerUploadService(shell.runtime, {
     blossomServers: [...initial.backupBlossomServers],
     signEvent: (template) => accounts.sign(template),
-    maxBytes: MAX_MEDIA_BYTES
+    maxBytes: MAX_MEDIA_BYTES,
+    allowanceStore: uploadAllowances,
+    scopeKey: (windowId) => {
+      const identity = windows?.findByWindowId(windowId)?.identity;
+      return identity ? identity.catalogId + ":" + identity.artifactHash : windowId;
+    },
+    getIdentity: (windowId) => resolveRequester(windowId),
+    requestConsent: (context) => openUploadConsent(context, window.matchMedia("(prefers-reduced-motion: reduce)").matches)
   });
   wiredDomains.add("upload"); wiredServices.add("upload");
   const nappletConsole = createNappletConsoleStore();
-  const windowBridge = new BrowserWindowBridge(shell, wiredDomains, wiredServices, nappletConsole);
+  windowBridge = new BrowserWindowBridge(shell, packageStore, wiredDomains, wiredServices, nappletConsole, (windowId) => windows?.handleRevoked(windowId));
   windows = new NappletWindowManager(packageStore, windowBridge, container, import.meta.env.BASE_URL, telemetry);
+  const initialPushed = new Set<string>();
+  pushInitialState = (windowId: string): void => {
+    if (initialPushed.has(windowId)) return;
+    initialPushed.add(windowId);
+    broadcastToWindow(windowId, "identity", { type: "identity.changed", pubkey: accounts.publicKey });
+    broadcastToWindow(windowId, "theme", { type: "theme.changed", theme: hostServices.theme.getCurrentTheme() });
+  };
   shell.registerConsentHandler((request) => {
     const identity = windows?.findByWindowId(request.windowId)?.identity;
     const operation = request.type === "undeclared-service"
@@ -201,6 +397,7 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
   const unsubscribeSettings = settings.subscribe(applySettings);
   // Follows the account's own BUD-03 list, falling back to the settings value while it is unknown.
   const serverSubscription: Subscription = blossomServers$.subscribe((servers) => {
+    currentBlossomServers = servers;
     try { uploads.update(servers); } catch { /* keep the last good server list */ }
   });
 
@@ -216,7 +413,8 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
 
   const intentPreferences = createIntentPreferenceStore(localStorage);
   const activeAccount = (): string => accounts.publicKey || "signed-out";
-  const intentResolver = registerIntentService(shell.runtime, packageStore, windows, {
+  let intentResolver: ReturnType<typeof registerIntentService>;
+  intentResolver = registerIntentService(shell.runtime, packageStore, windows, {
     telemetry: telemetry,
     getDefaultHandler: (archetype) => intentPreferences.get(activeAccount(), archetype),
     chooseHandler: (archetype, candidates, sender) => {
@@ -226,23 +424,21 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
       const selected = candidates[Number.parseInt(answer, 10) - 1];
       if (!selected) return undefined;
       intentPreferences.set(activeAccount(), archetype, selected.id);
+      intentResolver.notifyChanged(archetype);
       return selected.id;
     },
-    // Intent opens are ordinary shell navigation. Catalog resolution still validates
-    // explicit targets; this shell does not add per-invocation consent.
-    authorizeExplicitHandler: () => true
+    authorizeExplicitHandler: async (sender, handler) => {
+      const senderTitle = (await packageStore.getActive(sender))?.manifest.title ?? sender;
+      const handlerTitle = (await packageStore.getActive(handler))?.manifest.title ?? handler;
+      const allowed = window.confirm(`${senderTitle} wants to open ${handlerTitle} explicitly. Allow?`);
+      audit.recordConsent({ catalogId: sender, artifactHash: "", operation: `intent-explicit:${handler}`, allowed });
+      return allowed;
+    },
+    deliverIntent: (windowId, delivery) => originRegistry.postToNapplet(windowId, { type: "intent.deliver", delivery })
   });
   const resolveManifest = createManifestResolver(discoveryRelays);
   const onMessage = (event: MessageEvent): void => {
-    const consoleMessage = parseNappletConsoleMessage(event.data);
-    const sourceWindowId = event.source ? originRegistry.getWindowId(event.source as Window) : undefined;
-    if (consoleMessage && sourceWindowId) nappletConsole.append(sourceWindowId, consoleMessage);
     shell.handleMessage(event);
-    windowBridge.accept(event);
-    if (event.data?.type === "shell.ready" && event.source && originRegistry.getWindowId(event.source as Window)) {
-      shell.publishIdentityChanged(accounts.publicKey);
-      hostServices.theme.publishTheme(hostServices.theme.getCurrentTheme());
-    }
   };
   window.addEventListener("message", onMessage);
   if (!("serviceWorker" in navigator)) throw new Error("Service workers unavailable");
@@ -324,7 +520,8 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
         return { catalogId, title, windowId: managed.identity.windowId };
       }
       const installation = await installRemotePackage(packageStore, event, {
-        allowHttpLocalhost: allowLocalPlaintext,
+        allowHttpLocalhost: settings.get().allowInsecureHttp,
+        fallbackServers: currentBlossomServers,
         wiredDomains: [...wiredDomains],
         missingRequiredDomainPolicy: "reject",
         onWarning: (warning) => console.warn(warning),
@@ -349,6 +546,20 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     relays: relayConfiguration,
     accountLists,
     publishTheme: (colors) => hostServices.theme.publishTheme({ colors }),
+    deliverIntent(windowId, launch) {
+      const match = /^napplet:([^/?#\s]+)\/([^/?#\s]+)$/.exec(launch.convention);
+      if (!match) return false;
+      return originRegistry.postToNapplet(windowId, {
+        type: "intent.deliver",
+        delivery: {
+          sender: launch.sender,
+          archetype: match[1],
+          action: match[2],
+          convention: launch.convention,
+          ...(launch.payload === undefined ? {} : { payload: launch.payload })
+        }
+      });
+    },
     async close() {
       if (closed) return; closed = true;
       unsubscribeSettings(); serverSubscription.unsubscribe();

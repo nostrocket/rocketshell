@@ -7,3 +7,4 @@ export * from "./telemetry.js";
 export * from "./persistence.js";
 export * from "./validation.js";
 export type * from "./nap-types.js";
+export * from "./network-policy.js";

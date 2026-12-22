@@ -610,16 +610,13 @@ void bootstrap().then(async (platform) => {
       try {
         const launch = saved.launch;
         if (!saved.catalogId) throw new Error("Saved Napplet is no longer installed");
-        const opened = await platform.openInstalled(saved.catalogId);
+        const opened = await platform.openInstalled(saved.catalogId, { windowId: saved.windowId });
         restoredIds.set(saved.windowId, opened.windowId);
         platform.windows.setLaunchDescriptor(opened.windowId, saved.launch);
         const managed = platform.windows.findByWindowId(opened.windowId);
         if (saved.launch.type === "intent" && managed) {
           await managed.ready;
-          managed.identity.source.postMessage({
-            type: "inc.event", topic: saved.launch.convention, sender: saved.launch.sender,
-            ...(saved.launch.payload === undefined ? {} : { payload: saved.launch.payload })
-          }, "*");
+          platform.deliverIntent(opened.windowId, saved.launch);
         }
       } catch (error) {
         console.error("Unable to restore saved Napplet window", { catalogId: saved.catalogId, error });

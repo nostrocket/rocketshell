@@ -1,7 +1,8 @@
 import { SubscriptionRegistry } from "@project/platform-nap-contract";
 import { NOOP_TELEMETRY, type PlatformTelemetry } from "@project/platform-nap-contract";
 import { NAPPLET_KIND_NAMED, verifyArtifactBytes, type ManifestKind } from "@platform/napplet-manifest";
-import { artifactResponse } from "./response-builder.js";
+import { denyNappletReferrer, prepareNappletSrcdoc } from "@kehto/shell";
+import { injectNappletClientShim } from "./napplet-client-shim.js";
 import type { PackageStore } from "./types.js";
 import { virtualNappletUrl } from "./virtual-url.js";
 
@@ -23,6 +24,8 @@ export interface WindowBridge {
   register(identity: WindowIdentity): void | Promise<void>;
   waitUntilReady(identity: WindowIdentity): Promise<void>;
   unregister(windowId: string): void;
+  /** NIP-5D frame observation; returns a stop watcher callback. */
+  observeFrame?(iframe: HTMLIFrameElement, windowId: string): () => void;
 }
 
 export interface ManagedNappletWindow {
@@ -42,6 +45,8 @@ export type WindowLaunchDescriptor =
 
 export interface CreateWindowOptions {
   readonly deferLayout?: boolean;
+  /** Reuse a persisted window id so NAP-STORAGE instance namespaces survive reload. */
+  readonly windowId?: string;
 }
 
 export interface DestroyWindowOptions {
@@ -183,10 +188,11 @@ export class NappletWindowManager {
     fullscreenButton.setAttribute("aria-label", `Fullscreen ${title.textContent}`);
     const iframe = document.createElement("iframe");
     iframe.setAttribute("sandbox", "allow-scripts");
+    denyNappletReferrer(iframe);
     // Preserve the named manifest's display-only d tag on the iframe title; root and
     // snapshot manifests have no d tag and fall back to their display label.
     iframe.title = manifest.kind === NAPPLET_KIND_NAMED ? manifest.dTag : displayLabel;
-    const windowId = crypto.randomUUID(); const nonce = crypto.randomUUID();
+    const windowId = options.windowId ?? crypto.randomUUID(); const nonce = crypto.randomUUID();
     element.dataset.windowId = windowId;
     closeButton.dataset.windowId = windowId;
     closeButton.addEventListener("click", () => this.destroy(windowId));
@@ -195,6 +201,9 @@ export class NappletWindowManager {
     this.container.append(element);
     const source = iframe.contentWindow;
     if (!source) { element.remove(); throw new Error("Iframe browsing context unavailable"); }
+    const exposedDomains = installation.exposedDomains.includes("shell")
+      ? installation.exposedDomains
+      : ["shell", ...installation.exposedDomains];
     const identity: WindowIdentity = {
       windowId,
       nonce,
@@ -204,7 +213,7 @@ export class NappletWindowManager {
       ...(manifest.kind === NAPPLET_KIND_NAMED ? { dTag: manifest.dTag } : {}),
       requiredDomains: manifest.requiredDomains,
       optionalDomains: manifest.optionalDomains,
-      exposedDomains: installation.exposedDomains,
+      exposedDomains,
       source,
     };
     try {
@@ -222,9 +231,11 @@ export class NappletWindowManager {
       const bytes = fetchedBytes ?? installation.artifact.bytes;
       // Service-worker/gateway responses are untrusted until re-hashed against the manifest.
       await verifyArtifactBytes(manifest, bytes);
-      const rendered = artifactResponse({ artifactHash: installation.artifactHash, mediaType: "text/html", bytes }, installation.namespacePrelude);
-      if (!rendered.ok || !rendered.headers.get("content-security-policy")) throw new Error("Verified Napplet response unavailable");
+      const verifiedHtml = new TextDecoder().decode(bytes);
+      const srcdoc = injectNappletClientShim(prepareNappletSrcdoc(verifiedHtml, { domains: exposedDomains }));
       iframe.dataset.virtualUrl = virtualUrl;
+      // NIP-5D: observe a second load/child frame and enforce the host embedding policy.
+      const stopObserving = this.bridge.observeFrame?.(iframe, windowId);
       // Navigation occurs only after authenticated identity registration.
       iframe.onload = () => {
         iframe.onload = null;
@@ -236,7 +247,7 @@ export class NappletWindowManager {
           if (opened) this.#announceOpen(opened);
         }
       };
-      iframe.srcdoc = await rendered.text();
+      iframe.srcdoc = srcdoc;
       const bridgeReady = this.bridge.waitUntilReady(identity);
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const ready = Promise.race([
@@ -247,6 +258,8 @@ export class NappletWindowManager {
       ]).finally(() => { if (timeout !== undefined) clearTimeout(timeout); });
       const managed: ManagedNappletWindow = { identity, element, iframe, resources: new SubscriptionRegistry(), ready };
       this.#windows.set(windowId, managed);
+      // Keep the observer release with the managed window for teardown.
+      if (stopObserving) (managed as ManagedNappletWindow & { stopFrameObservation?: () => void }).stopFrameObservation = stopObserving;
       this.#notifyWindowsChanged();
       this.telemetry.record("window.active", 1, { catalogId: identity.catalogId });
       await ready;
@@ -262,9 +275,24 @@ export class NappletWindowManager {
     }
   }
 
+  /** Clean up a window whose NIP-5D binding was revoked by the shell transport. */
+  handleRevoked(windowId: string): void {
+    const managed = this.#windows.get(windowId);
+    if (!managed) return;
+    (managed as ManagedNappletWindow & { stopFrameObservation?: () => void }).stopFrameObservation?.();
+    this.#windows.delete(windowId);
+    this.#revealed.delete(windowId);
+    managed.resources.close();
+    if (this.#focusedWindowId === windowId) this.#focusedWindowId = undefined;
+    this.#notifyWindowsChanged();
+    this.telemetry.record("window.active", -1, { catalogId: managed.identity.catalogId });
+    managed.element.remove();
+  }
+
   destroy(windowId: string, options: DestroyWindowOptions = {}): void {
     const managed = this.#windows.get(windowId);
     if (!managed) return;
+    (managed as ManagedNappletWindow & { stopFrameObservation?: () => void }).stopFrameObservation?.();
     this.#windows.delete(windowId);
     this.#revealed.delete(windowId);
     const replacedWindowId = managed.replacesWindowId;

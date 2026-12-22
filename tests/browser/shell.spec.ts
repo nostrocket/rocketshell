@@ -175,6 +175,9 @@ test("isolates package, public event, and private account persistence", async ({
 });
 
 test("runs verified fixture as opaque network-isolated Napplet", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("platform:settings:v1", JSON.stringify({ allowInsecureHttp: true }));
+  });
   await page.goto("./");
   await expect(page.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
   const frame = page.frameLocator("iframe");
@@ -198,6 +201,10 @@ test("fetches resource bytes through the sandbox bridge", async ({ page, context
       cookie: headers.cookie ?? "",
       referer: headers.referer ?? ""
     });
+  });
+  await page.addInitScript(() => {
+    // NAP-RESOURCE loopback plaintext HTTP requires the explicit persisted opt-in.
+    localStorage.setItem("platform:settings:v1", JSON.stringify({ allowInsecureHttp: true }));
   });
   await context.addCookies([{ name: "resource-test", value: "secret", url: "http://127.0.0.1:4173" }]);
   await page.goto("./");
@@ -331,17 +338,16 @@ test("settles intent result before caller navigation unmounts it", async ({ page
     window.addEventListener("message", listener);
   }));
   await frame.locator("html").evaluate(() => {
-    void window.napplet.intent.invoke({
-      archetype: "fixture", action: "open", convention: "napplet:fixture/open", payload: { navigation: true }
-    }).then((intentResult) => {
+    void window.napplet.intent.invoke("napplet:fixture/open", { payload: { navigation: true } }).then((intentResult) => {
       parent.postMessage({ type: "platform-test.intent-before-navigation", result: intentResult }, "*");
       location.replace("about:blank");
     });
   });
   await expect(result).resolves.toMatchObject({
-    ok: true, handled: true, archetype: "fixture", action: "open", handler: fixtureCatalogId
+    ok: true, archetype: "fixture", action: "open", convention: "napplet:fixture/open", handler: fixtureCatalogId
   });
-  await expect.poll(() => page.frames().some((candidate) => candidate !== page.mainFrame() && candidate.url() === "about:blank")).toBe(true);
+  // Navigating the sandboxed caller triggers the NIP-5D second-load revocation and removes its frame.
+  await expect(page.locator('iframe[title="platform-fixture"]')).toHaveCount(0);
 });
 
 test("restores intent-created problem window with its tree caller", async ({ page }) => {
@@ -352,12 +358,11 @@ test("restores intent-created problem window with its tree caller", async ({ pag
   const tree = page.frameLocator('iframe[title="navigate-problem-tree"]');
   await expect(tree.locator("#app")).toBeVisible();
 
-  const result = await tree.locator("html").evaluate(async () => window.napplet.intent.invoke({
-    archetype: "note", action: "open", convention: "napplet:note/open",
-    payload: { target: { type: "event", id: "0".repeat(64) } },
-    behavior: { focus: true, reuse: true }
-  }));
-  expect(result).toMatchObject({ ok: true, handled: true, handler: ids["view-problem"] });
+  const result = await tree.locator("html").evaluate(async () => window.napplet.intent.invoke(
+    "napplet:note/open",
+    { payload: { target: { type: "event", id: "0".repeat(64) } }, behavior: { focus: true, reuse: true } }
+  ));
+  expect(result).toMatchObject({ ok: true, archetype: "note", action: "open", convention: "napplet:note/open", handler: ids["view-problem"] });
   await expect(page.locator('iframe[title="view-problem"]')).toHaveCount(1);
   const problem = page.frameLocator('iframe[title="view-problem"]');
   await expect(problem.locator("#setup-status")).toHaveText("Selected problem revision was not found.");
@@ -381,14 +386,6 @@ test("restores intent-created problem window with its tree caller", async ({ pag
 });
 
 test("keeps problem-tree geometry stable while reusing the visible viewer", async ({ page }) => {
-  await page.addInitScript(() => {
-    (window as unknown as { __intentRequests: unknown[] }).__intentRequests = [];
-    window.addEventListener("message", (event) => {
-      if (event.data?.type === "intent.invoke") {
-        (window as unknown as { __intentRequests: unknown[] }).__intentRequests.push(event.data.request);
-      }
-    }, { capture: true });
-  });
   await page.goto("./");
   await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
   const ids = await launcherCatalogIds(page);
@@ -473,8 +470,7 @@ test("keeps problem-tree geometry stable while reusing the visible viewer", asyn
   expect(unique(typedFrame.map((sample) => sample.gridColumns))).toHaveLength(1);
   expect(unique(typedFrame.map((sample) => sample.nodes))).toHaveLength(1);
   await expect(tree.locator('.tree-node[aria-current="true"]')).toContainText("Can't submit patches on problems");
-  expect(await page.evaluate(() => (window as unknown as { __intentRequests: Array<{ behavior?: unknown }> }).__intentRequests.at(-1)?.behavior))
-    .toEqual({ focus: false, reuse: true });
+  await expect(page.locator('iframe[title="view-problem"]')).toHaveCount(1);
   await expect(page.locator('iframe[title="navigate-problem-tree"]').locator("..")).toBeVisible();
   await expect(page.locator('iframe[title="view-problem"]').locator("..")).toBeVisible();
 });
@@ -499,11 +495,11 @@ test("reuses merit composer beside problem viewer across refresh", async ({ page
   const viewer = page.frameLocator('iframe[title="view-problem"]');
   await expect(viewer.locator("#app")).toBeVisible();
 
-  const result = await viewer.locator("html").evaluate(async () => window.napplet.intent.invoke({
-    archetype: "composer", action: "merit-request", convention: "napplet:composer/merit-request",
-    payload: { problem: "Closed problem" }, behavior: { focus: false, reuse: true }
-  }));
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, handled: true, handler: meritsId });
+  const result = await viewer.locator("html").evaluate(async () => window.napplet.intent.invoke(
+    "napplet:composer/merit-request",
+    { payload: { problem: "Closed problem" }, behavior: { focus: false, reuse: true } }
+  ));
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, archetype: "composer", action: "merit-request", convention: "napplet:composer/merit-request", handler: meritsId });
   const merits = page.frameLocator('iframe[title="request-merits"]');
   await expect(merits.getByRole("heading", { name: "Request merits" })).toBeVisible();
   await expect(merits.getByLabel("Problem or work addressed")).toHaveValue("Closed problem");
@@ -578,20 +574,32 @@ test("never exposes an empty white Napplet frame during startup", async ({ page 
 
 test("renders Problem View before identity initialization settles", async ({ page }) => {
   await page.addInitScript(() => {
-    (window as unknown as { __blockedProblemIdentity: boolean }).__blockedProblemIdentity = false;
-    window.addEventListener("message", (event) => {
-      if (event.data?.type !== "identity.getPublicKey") return;
-      const problemFrame = [...document.querySelectorAll<HTMLIFrameElement>("iframe")]
-        .find((frame) => frame.title === "view-problem");
-      if (!problemFrame || event.source !== problemFrame.contentWindow) return;
-      event.stopImmediatePropagation();
-      (window as unknown as { __blockedProblemIdentity: boolean }).__blockedProblemIdentity = true;
-    }, { capture: true });
+    const state = window as unknown as {
+      __blockNextIdentityResult?: boolean;
+      __blockedProblemIdentity?: boolean;
+      __releaseBlockedIdentity?: () => void;
+    };
+    state.__blockedProblemIdentity = false;
+    const originalPostMessage = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+      const message = args[0] as { type?: unknown } | null | undefined;
+      if (state.__blockNextIdentityResult === true && message?.type === "identity.getPublicKey.result") {
+        state.__blockNextIdentityResult = false;
+        state.__blockedProblemIdentity = true;
+        state.__releaseBlockedIdentity = () => {
+          (originalPostMessage as (...values: unknown[]) => void).apply(this, args);
+        };
+        return;
+      }
+      (originalPostMessage as (...values: unknown[]) => void).apply(this, args);
+    } as typeof MessagePort.prototype.postMessage;
   });
   await page.goto("./");
   await expect(page.locator("#status")).toHaveText("Platform ready");
+  await expect(page.frameLocator('iframe[title="platform-fixture"]').locator("#fixture-status")).toHaveText("ready");
 
   const opening = page.evaluate(async () => {
+    (window as unknown as { __blockNextIdentityResult?: boolean }).__blockNextIdentityResult = true;
     const platform = window.__platformTest as unknown as {
       dockLaunchers(): Promise<readonly { catalogId: string; dTag?: string }[]>;
       openInstalled(catalogId: string): Promise<unknown>;
@@ -602,11 +610,12 @@ test("renders Problem View before identity initialization settles", async ({ pag
   });
   await expect(opening).resolves.toBeDefined();
   await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { __blockedProblemIdentity: boolean }).__blockedProblemIdentity
+    (window as unknown as { __blockedProblemIdentity?: boolean }).__blockedProblemIdentity
   )).toBe(true);
 
   await expect(page.frameLocator('iframe[title="view-problem"]').locator("#app"))
     .not.toBeEmpty();
+  await page.evaluate(() => (window as unknown as { __releaseBlockedIdentity?: () => void }).__releaseBlockedIdentity?.());
 });
 
 test("mediates Blossom upload without exposing signer or server selection", async ({ page }) => {
@@ -619,6 +628,7 @@ test("mediates Blossom upload without exposing signer or server selection", asyn
   const pubkey = getPublicKey(secret);
   await page.exposeFunction("__platformTestSignEvent", (template: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(template, secret));
   await page.addInitScript((activePubkey) => {
+    if (window.top !== window) return;
     Object.defineProperty(window, "nostr", { value: {
       getPublicKey: async () => activePubkey,
       signEvent: (template: { kind: number; created_at: number; content: string; tags: string[][] }) => (window as unknown as { __platformTestSignEvent(value: typeof template): Promise<unknown> }).__platformTestSignEvent(template)
@@ -628,16 +638,23 @@ test("mediates Blossom upload without exposing signer or server selection", asyn
   await expect(page.frameLocator('iframe[title="platform-fixture"]').locator("#fixture-status")).toHaveText("ready");
   await page.evaluate(() => window.__platformTest?.connectExtension());
   await expect(page.frameLocator('iframe[title="platform-fixture"]').locator("html")).toHaveAttribute("data-identity-latest", pubkey);
-  const result = await page.frameLocator('iframe[title="platform-fixture"]').locator("html").evaluate(async () => {
-    const value = await window.napplet.upload.upload({ data: new Blob(["host-owned upload"], { type: "text/plain" }), rail: "blossom", filename: "proof.txt", mimeType: "text/plain" });
-    return {
-      ok: value.ok, rail: value.rail, url: value.url, size: value.size, error: value.error,
-      signer: typeof window.nostr,
-      rawFetchServerKnown: document.documentElement.innerHTML.includes("mock-blossom")
-    };
+  const frame = page.frameLocator('iframe[title="platform-fixture"]');
+  await frame.locator("html").evaluate((element) => {
+    void window.napplet.upload.upload({ data: new Blob(["host-owned upload"], { type: "text/plain" }), rail: "blossom", filename: "proof.txt", mimeType: "text/plain" })
+      .then((value) => {
+        element.dataset.uploadResult = JSON.stringify({
+          ok: value.ok, rail: value.rail, url: value.url, size: value.size, error: value.error,
+          signer: typeof window.nostr,
+          rawFetchServerKnown: document.documentElement.innerHTML.includes("mock-blossom")
+        });
+      });
   });
+  await expect(page.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await page.getByRole("button", { name: "Allow once" }).click();
+  await expect.poll(() => frame.locator("html").getAttribute("data-upload-result")).not.toBeNull();
+  const result = JSON.parse((await frame.locator("html").getAttribute("data-upload-result")) ?? "null");
   expect(result).toEqual({
-    ok: true, rail: "blossom", url: `https://cdn.example/${pubkey}/uploaded.txt`, size: 17, error: undefined,
+    ok: true, rail: "blossom", url: `https://cdn.example/${pubkey}/uploaded.txt`, size: 17,
     signer: "undefined", rawFetchServerKnown: false
   });
   await page.evaluate(() => window.__platformTest?.signOut());
@@ -661,6 +678,7 @@ test("invalidates in-flight signing and pushes an account switch", async ({ page
     return finalizeEvent(template, operationSecret);
   });
   await page.addInitScript(() => {
+    if (window.top !== window) return;
     Object.defineProperty(window, "nostr", { value: {
       getPublicKey: () => (window as unknown as { __platformTestPublicKey(): Promise<string> }).__platformTestPublicKey(),
       signEvent: (template: { kind: number; created_at: number; content: string; tags: string[][] }) => (window as unknown as { __platformTestDelayedSign(value: typeof template): Promise<unknown> }).__platformTestDelayedSign(template)
@@ -672,10 +690,11 @@ test("invalidates in-flight signing and pushes an account switch", async ({ page
   await page.evaluate(() => window.__platformTest?.connectExtension());
   await expect(frame.locator("html")).toHaveAttribute("data-identity-latest", getPublicKey(firstSecret));
   await frame.locator("html").evaluate((element) => {
-    void window.napplet.upload.upload({ data: new Blob(["pending"]), rail: "blossom" }).then((result) => {
+    void window.napplet.upload.upload({ data: new Blob(["pending"], { type: "text/plain" }), rail: "blossom" }).then((result) => {
       element.dataset.pendingUpload = result.ok ? "unexpected-success" : "invalidated";
     });
   });
+  await page.getByRole("button", { name: "Allow once" }).click();
   await started;
   await page.evaluate(() => window.__platformTest?.signOut());
   releaseSigning?.();
@@ -692,7 +711,7 @@ test("rejects shell messages from an unregistered source window", async ({ page 
   const receivedInit = await page.evaluate(async () => {
     const probe = document.createElement("iframe");
     probe.setAttribute("sandbox", "allow-scripts");
-    probe.srcdoc = `<script>let gotInit=false;addEventListener('message',e=>{if(e.data?.type==='shell.init')gotInit=true});parent.postMessage({type:'shell.ready'},'*');setTimeout(()=>parent.postMessage({type:'probe.result',gotInit},'*'),200)</script>`;
+    probe.srcdoc = `<script>let gotInit=false;const channel=new MessageChannel();channel.port1.onmessage=(e)=>{if(e.data?.type==='shell.init')gotInit=true};channel.port1.start();parent.postMessage({type:'napplet.hello'},'*',[channel.port2]);setTimeout(()=>parent.postMessage({type:'probe.result',gotInit},'*'),200)</script>`;
     const result = new Promise<boolean>((resolve) => {
       const listener = (event: MessageEvent) => {
         if (event.source !== probe.contentWindow || event.data?.type !== "probe.result") return;
@@ -964,6 +983,7 @@ test("menu bar exposes account and Spotlight controls", async ({ page }) => {
 test("profile icon prefers NIP-07 when extension is available", async ({ page }) => {
   const pubkey = "1".repeat(64);
   await page.addInitScript((value) => {
+    if (window.top !== window) return;
     Object.defineProperty(window, "nostr", { configurable: true, value: { getPublicKey: async () => value } });
   }, pubkey);
   await page.goto("./");
@@ -1046,6 +1066,7 @@ test("edits new-problem Markdown inside packaged sandbox", async ({ page }) => {
   const pubkey = getPublicKey(secret);
   await page.exposeFunction("__platformTestSignProblem", (template: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(template, secret));
   await page.addInitScript((activePubkey) => {
+    if (window.top !== window) return;
     Object.defineProperty(window, "nostr", { value: {
       getPublicKey: async () => activePubkey,
       signEvent: (template: { kind: number; created_at: number; content: string; tags: string[][] }) =>

@@ -42,6 +42,50 @@ const admitResults = (eventStore: EventStore, result: OutboxResult): void => {
   }
 };
 
+const createLiveSubscription = (
+  eventStore: EventStore,
+  filters: Filter[],
+  openRemote: (sink: OutboxSubscriptionSink) => { close(): void },
+  sink: OutboxSubscriptionSink
+): { close(): void } => {
+  const delivered = new Set<string>();
+  let closed = false;
+
+  const deliver: OutboxSubscriptionSink["event"] = (result) => {
+    if (closed || delivered.has(result.event.id)) return;
+    delivered.add(result.event.id);
+    sink.event(result);
+  };
+
+  // Listen before opening relay work so an event admitted during relay setup
+  // cannot fall between the two live sources.
+  const storeSubscription = eventStore.filters(filters as Filter[]).subscribe((event) => {
+    const relayHints = [...(getSeenRelays(event) ?? [])];
+    deliver({
+      event,
+      ...(relayHints.length > 0 ? { sidecar: { relayHints } } : {})
+    });
+  });
+  const relaySubscription = openRemote({
+    event: deliver,
+    closed(reason) {
+      if (closed) return;
+      closed = true;
+      storeSubscription.unsubscribe();
+      sink.closed(reason);
+    }
+  });
+
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      storeSubscription.unsubscribe();
+      relaySubscription.close();
+    }
+  };
+};
+
 /**
  * Add shared-store ingress to live outbox delivery.
  *
@@ -51,14 +95,17 @@ const admitResults = (eventStore: EventStore, result: OutboxResult): void => {
 export const createStoreAwareOutboxRouter = (
   router: StreamingOutboxRouter,
   eventStore: EventStore
-): StreamingOutboxRouter => ({
-  ...router,
-  async query(filters, options) {
+): StreamingOutboxRouter => {
+  const queryStoreAware = async (
+    filters: Parameters<StreamingOutboxRouter["query"]>[0],
+    options: Parameters<StreamingOutboxRouter["query"]>[1],
+    runRemote: () => Promise<OutboxResult>
+  ): Promise<OutboxResult> => {
     const local = resultFromStore(eventStore, filters as Filter[]);
     if (exactIdsSatisfied(filters as Filter[], local)) {
       // Event IDs are immutable. Return known matches now, while relay work keeps
       // shared-store provenance and downstream reactive views fresh.
-      void router.query(filters, options).then((remote) => {
+      void runRemote().then((remote) => {
         admitResults(eventStore, remote);
       }).catch((error: unknown) => {
         console.warn("Background outbox refresh failed after cached query", {
@@ -67,48 +114,42 @@ export const createStoreAwareOutboxRouter = (
       });
       return mergeResults({ events: local.events.slice(0, options?.limit) }, { events: [] }, options?.limit);
     }
-    const remote = await router.query(filters, options);
+    const remote = await runRemote();
     admitResults(eventStore, remote);
     return mergeResults(resultFromStore(eventStore, filters as Filter[]), remote, options?.limit);
-  },
-  subscribe(filters, options, sink: OutboxSubscriptionSink) {
-    const delivered = new Set<string>();
-    let closed = false;
+  };
 
-    const deliver: OutboxSubscriptionSink["event"] = (result) => {
-      if (closed || delivered.has(result.event.id)) return;
-      delivered.add(result.event.id);
-      sink.event(result);
-    };
+  const routerWithStore: StreamingOutboxRouter = {
+    ...router,
+    query(filters, options) {
+      return queryStoreAware(filters, options, () => router.query(filters, options));
+    },
+    subscribe(filters, options, sink: OutboxSubscriptionSink) {
+      return createLiveSubscription(
+        eventStore,
+        filters as Filter[],
+        (remoteSink) => router.subscribe(filters, options, remoteSink),
+        sink
+      );
+    }
+  };
 
-    // Listen before opening relay work so an event admitted during relay setup
-    // cannot fall between the two live sources.
-    const storeSubscription = eventStore.filters(filters as Filter[]).subscribe((event) => {
-      const relayHints = [...(getSeenRelays(event) ?? [])];
-      deliver({
-        event,
-        ...(relayHints.length > 0 ? { sidecar: { relayHints } } : {})
-      });
-    });
-    const relaySubscription = router.subscribe(filters, options, {
-      event: deliver,
-      closed(reason) {
-        if (closed) return;
-        closed = true;
-        storeSubscription.unsubscribe();
-        sink.closed(reason);
-      }
-    });
-
-    return {
-      close() {
-        if (closed) return;
-        closed = true;
-        storeSubscription.unsubscribe();
-        relaySubscription.close();
-      }
-    };
+  if (router.queryWithPlan) {
+    const queryWithPlan = router.queryWithPlan.bind(router);
+    routerWithStore.queryWithPlan = (filters, options, plan, signal) =>
+      queryStoreAware(filters, options, () => queryWithPlan(filters, options, plan, signal));
   }
-});
+  if (router.subscribeWithPlan) {
+    const subscribeWithPlan = router.subscribeWithPlan.bind(router);
+    routerWithStore.subscribeWithPlan = (filters, plan, sink) =>
+      createLiveSubscription(
+        eventStore,
+        filters as Filter[],
+        (remoteSink) => subscribeWithPlan(filters, plan, remoteSink),
+        sink
+      );
+  }
+  return routerWithStore;
+};
 
 export type { OutboxRouter };

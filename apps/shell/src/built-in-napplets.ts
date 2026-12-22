@@ -142,6 +142,7 @@ export async function installBuiltInNapplets(
     const installer = new PackageInstaller(store, {
       wiredDomains: options.wiredDomains,
       missingRequiredDomainPolicy: options.missingRequiredDomainPolicy ?? "reject",
+      allowTrustedLocalTemplates: true,
       ...(options.onWarning !== undefined ? { onWarning: options.onWarning } : {})
     });
     await installer.installLocal(napplet.template, bytes, {

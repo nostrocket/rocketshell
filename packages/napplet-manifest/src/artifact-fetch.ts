@@ -8,6 +8,8 @@ export const DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
 
 export interface FetchArtifactOptions {
   readonly allowLocalhostHttp?: boolean;
+  /** Shell-configured Blossom servers tried after manifest hints (or when hints are absent). */
+  readonly fallbackServers?: readonly string[];
   readonly maxBytes?: number;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
@@ -89,20 +91,22 @@ export async function fetchVerifiedArtifact(manifest: NappletManifest, options: 
   if (!isSha256Hex(manifest.artifactHash)) {
     throw new ArtifactVerificationError("Manifest artifact hash must be 64 lowercase hexadecimal characters");
   }
-  if (manifest.servers.length === 0) {
-    throw new ArtifactFetchError("no-servers", "Napplet manifest does not declare any Blossom server hints for its artifact");
+  const candidates = [...manifest.servers, ...(options.fallbackServers ?? [])];
+  if (candidates.length === 0) {
+    throw new ArtifactFetchError("no-servers", "Napplet manifest declares no Blossom server hints and no fallback artifact servers are configured");
   }
   const serverOptions = options.allowLocalhostHttp === true ? { allowLocalhostHttp: true } : {};
   const parsedServers: string[] = [];
-  for (const raw of manifest.servers) {
+  for (const raw of candidates) {
     try {
-      parsedServers.push(parseArtifactServer(raw, serverOptions));
+      const parsed = parseArtifactServer(raw, serverOptions);
+      if (!parsedServers.includes(parsed)) parsedServers.push(parsed);
     } catch {
       // Invalid server hints are skipped; another valid hint may still succeed.
     }
   }
   if (parsedServers.length === 0) {
-    throw new ArtifactFetchError("invalid-server", "Napplet manifest has no usable Blossom server origin");
+    throw new ArtifactFetchError("invalid-server", "Napplet manifest and configured fallback have no usable Blossom server origin");
   }
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {

@@ -244,7 +244,7 @@ async function logRootChildProblem() {
   status.textContent = "Opening top-level problem composer???";
   try {
     const result = await openAdjacentProblemChildComposer(intent, root.problemId);
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "No problem composer accepted this request.");
+    if (!result.ok) throw new Error(result.error ?? "No problem composer accepted this request.");
     status.textContent = "Top-level problem composer opened.";
     gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
   } catch (error) {
@@ -268,14 +268,11 @@ async function logChildProblem() {
   button.textContent = "Opening composer…";
   status.textContent = `Opening child composer for ${node.title}…`;
   try {
-    const result = await intent.invoke({
-      archetype: PROBLEM_CHILD_ARCHETYPE,
-      action: PROBLEM_CHILD_ACTION,
-      convention: PROBLEM_CHILD_CONVENTION,
+    const result = await intent.invoke(PROBLEM_CHILD_CONVENTION, {
       payload: { problemId: node.problemId },
       behavior: { focus: true, reuse: true }
     });
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "No problem composer accepted this request.");
+    if (!result.ok) throw new Error(result.error ?? "No problem composer accepted this request.");
     status.textContent = `Child composer opened under ${node.title}.`;
     gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
   } catch (error) {
@@ -299,7 +296,7 @@ async function openProblem(coordinate: string) {
   status.textContent = `Opening ${node.title}…`;
   try {
     const result = await openProblemViewer(intent, node.revisionId);
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "View Problem did not accept this problem.");
+    if (!result.ok) throw new Error(result.error ?? "View Problem did not accept this problem.");
     status.textContent = "";
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Problem could not be opened.";

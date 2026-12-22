@@ -9,3 +9,5 @@ export * from "./service-worker-protocol.js";
 export * from "./types.js";
 export * from "./virtual-url.js";
 export * from "./window-manager.js";
+export * from "./napplet-client-shim.js";
+export * from "./napplet-inc-limits.js";

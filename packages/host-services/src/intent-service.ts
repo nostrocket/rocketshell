@@ -7,7 +7,16 @@ export interface IntentHostOptions {
   readonly getDefaultHandler?: (archetype: string) => string | undefined;
   readonly chooseHandler?: (archetype: string, candidates: readonly { readonly id: string; readonly title?: string }[], sender: string) => string | undefined | Promise<string | undefined>;
   readonly authorizeExplicitHandler?: (sender: string, handler: string) => boolean | Promise<boolean>;
+  readonly deliverIntent?: (windowId: string, delivery: IntentDeliveryView) => boolean | void;
   readonly telemetry?: PlatformTelemetry;
+}
+
+export interface IntentDeliveryView {
+  readonly sender: string;
+  readonly archetype: string;
+  readonly action: string;
+  readonly convention: string;
+  readonly payload?: unknown;
 }
 
 export interface IntentContractView {
@@ -39,30 +48,21 @@ export interface IntentHandlerHint {
 export interface IntentBehaviorInput {
   readonly focus?: boolean;
   readonly reuse?: boolean;
-  /** Legacy SDK compatibility hint; NAP-INTENT only defines focus and reuse. */
-  readonly newWindow?: boolean;
 }
 
 export interface IntentRequestInput {
   readonly archetype: string;
-  readonly action?: string;
-  readonly convention?: string;
+  readonly action: string;
+  readonly convention: string;
   readonly payload?: unknown;
   readonly handler?: string;
   readonly handlerHint?: IntentHandlerHint;
   readonly behavior?: IntentBehaviorInput;
 }
 
-export interface IntentResultView {
-  readonly ok: boolean;
-  readonly archetype: string;
-  readonly action: string;
-  readonly handled: boolean;
-  readonly handler?: string;
-  readonly windowId?: string;
-  readonly convention?: string;
-  readonly error?: string;
-}
+export type IntentResultView =
+  | { readonly ok: true; readonly archetype: string; readonly action: string; readonly convention: string; readonly handler: string }
+  | { readonly ok: false; readonly error: string; readonly archetype?: string; readonly action?: string; readonly convention?: string; readonly handler?: string };
 
 export interface IntentCatalogResolver {
   invoke(request: IntentRequestInput, context: { readonly sender: string }): Promise<IntentResultView>;
@@ -79,11 +79,12 @@ interface CatalogRole {
   readonly contracts: readonly IntentContractView[];
 }
 
-const CONVENTION_PATTERN = /^napplet:([^/?#\s]+)\/([^/?#\s]+)$/;
+const CONVENTION_PATTERN = /^napplet:([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)$/;
 const HANDLER_HINT_ADDRESS = /^35129:[a-f0-9]{64}:[\s\S]+$/;
 
 function actionFromConvention(convention: string): string | undefined {
-  return CONVENTION_PATTERN.exec(convention)?.[2];
+  const match = CONVENTION_PATTERN.exec(convention);
+  return match ? match[2] : undefined;
 }
 
 function buildCatalog(installations: readonly InstallationRecord[]): Map<string, CatalogRole[]> {
@@ -152,47 +153,45 @@ function availabilityFromCatalog(catalog: Map<string, CatalogRole[]>, archetype:
 
 type ValidationResult =
   | { readonly request: IntentRequestInput }
-  | { readonly error: string; readonly archetype: string; readonly action: string };
+  | { readonly error: string };
 
 function validateIntentRequest(value: unknown): ValidationResult {
   const raw = value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-  if (!raw) return { error: "invalid request", archetype: "", action: "open" };
-  const archetype = typeof raw.archetype === "string" ? raw.archetype : "";
-  const action = raw.action === undefined ? "open" : typeof raw.action === "string" ? raw.action : "";
-  const reject = (error: string): ValidationResult => ({ error, archetype, action: action || "open" });
-  if (archetype.length === 0 || action.length === 0) return reject("invalid request");
+  if (!raw) return { error: "invalid convention" };
   const allowedKeys = ["archetype", "action", "convention", "payload", "handler", "handlerHint", "behavior"];
-  if (Object.keys(raw).some((key) => !allowedKeys.includes(key))) return reject("invoke rejected");
-  if (raw.convention !== undefined && (typeof raw.convention !== "string" || !CONVENTION_PATTERN.test(raw.convention))) return reject("invalid convention");
-  if (raw.handler !== undefined && (typeof raw.handler !== "string" || raw.handler.length === 0)) return reject("invoke rejected");
+  if (Object.keys(raw).some((key) => !allowedKeys.includes(key))) return { error: "invoke rejected" };
+  if (typeof raw.archetype !== "string" || typeof raw.action !== "string" || typeof raw.convention !== "string") {
+    return { error: "invalid convention" };
+  }
+  const match = CONVENTION_PATTERN.exec(raw.convention);
+  if (!match || match[1] !== raw.archetype || match[2] !== raw.action) return { error: "invalid convention" };
+  if (raw.handler !== undefined && (typeof raw.handler !== "string" || raw.handler.length === 0)) return { error: "invoke rejected" };
   let handlerHint: IntentHandlerHint | undefined;
   if (raw.handlerHint !== undefined) {
-    if (raw.handlerHint === null || typeof raw.handlerHint !== "object" || Array.isArray(raw.handlerHint)) return reject("invoke rejected");
+    if (raw.handlerHint === null || typeof raw.handlerHint !== "object" || Array.isArray(raw.handlerHint)) return { error: "invoke rejected" };
     const hint = raw.handlerHint as Record<string, unknown>;
-    if (Object.keys(hint).some((key) => key !== "address" && key !== "relays")) return reject("invoke rejected");
-    if (typeof hint.address !== "string" || !HANDLER_HINT_ADDRESS.test(hint.address)) return reject("invoke rejected");
-    if (hint.relays !== undefined && (!Array.isArray(hint.relays) || hint.relays.some((relay) => typeof relay !== "string"))) return reject("invoke rejected");
+    if (Object.keys(hint).some((key) => key !== "address" && key !== "relays")) return { error: "invoke rejected" };
+    if (typeof hint.address !== "string" || !HANDLER_HINT_ADDRESS.test(hint.address)) return { error: "invoke rejected" };
+    if (hint.relays !== undefined && (!Array.isArray(hint.relays) || hint.relays.some((relay) => typeof relay !== "string"))) return { error: "invoke rejected" };
     handlerHint = { address: hint.address, ...(hint.relays !== undefined ? { relays: [...(hint.relays as string[])] } : {}) };
   }
   let behavior: IntentBehaviorInput | undefined;
   if (raw.behavior !== undefined) {
-    if (raw.behavior === null || typeof raw.behavior !== "object" || Array.isArray(raw.behavior)) return reject("invoke rejected");
+    if (raw.behavior === null || typeof raw.behavior !== "object" || Array.isArray(raw.behavior)) return { error: "invoke rejected" };
     const record = raw.behavior as Record<string, unknown>;
-    if (Object.keys(record).some((key) => key !== "focus" && key !== "reuse" && key !== "newWindow")) return reject("invoke rejected");
+    if (Object.keys(record).some((key) => key !== "focus" && key !== "reuse")) return { error: "invoke rejected" };
     if ((record.focus !== undefined && typeof record.focus !== "boolean")
-      || (record.reuse !== undefined && typeof record.reuse !== "boolean")
-      || (record.newWindow !== undefined && typeof record.newWindow !== "boolean")) return reject("invoke rejected");
+      || (record.reuse !== undefined && typeof record.reuse !== "boolean")) return { error: "invoke rejected" };
     behavior = {
       ...(record.focus !== undefined ? { focus: record.focus } : {}),
       ...(record.reuse !== undefined ? { reuse: record.reuse } : {}),
-      ...(record.newWindow !== undefined ? { newWindow: record.newWindow } : {}),
     };
   }
   return {
     request: {
-      archetype,
-      action,
-      ...(typeof raw.convention === "string" ? { convention: raw.convention } : {}),
+      archetype: raw.archetype,
+      action: raw.action,
+      convention: raw.convention,
       ...(Object.prototype.hasOwnProperty.call(raw, "payload") ? { payload: raw.payload } : {}),
       ...(typeof raw.handler === "string" ? { handler: raw.handler } : {}),
       ...(handlerHint !== undefined ? { handlerHint } : {}),
@@ -227,20 +226,19 @@ export function registerIntentService(runtime: Runtime, store: PackageStore, win
   };
 
   const invoke = async (request: IntentRequestInput, context: { readonly sender: string }): Promise<IntentResultView> => {
-    const archetype = request.archetype;
-    const action = request.action ?? "open";
-    const reject = (error: string): IntentResultView => ({ ok: false, archetype, action, handled: false, error });
-    if (typeof archetype !== "string" || archetype.length === 0 || typeof action !== "string" || action.length === 0) return reject("invalid request");
+    const { archetype, action, convention } = request;
+    const reject = (error: string): IntentResultView => ({ ok: false, error });
+    if (typeof archetype !== "string" || archetype.length === 0 || typeof action !== "string" || action.length === 0) return reject("invalid convention");
     const expectedConvention = "napplet:" + archetype + "/" + action;
     if (!CONVENTION_PATTERN.test(expectedConvention)) return reject("invalid convention");
-    if (request.convention !== expectedConvention) return reject("invalid convention");
+    if (convention !== expectedConvention) return reject("invalid convention");
     if (!isCatalogIdentifier(context.sender)) return reject("invoke rejected");
     const installations = await store.listActive();
     if (!installations.some((installation) => installation.catalogId === context.sender)) return reject("invoke rejected");
     const catalog = buildCatalog(installations);
     const roles = (catalog.get(archetype) ?? []).filter((role) => role.contracts.length > 0);
     if (roles.length === 0) return reject("no handler");
-    const exact = roles.filter((role) => role.contracts.some((contract) => contract.convention === expectedConvention));
+    const exact = roles.filter((role) => role.contracts.some((entry) => entry.convention === expectedConvention));
     if (exact.length === 0) return reject("unsupported convention");
 
     const preference = request.handler;
@@ -275,53 +273,42 @@ export function registerIntentService(runtime: Runtime, store: PackageStore, win
     const behavior = request.behavior === undefined ? undefined : Object.freeze({
       ...(request.behavior.focus !== undefined ? { focus: request.behavior.focus } : {}),
       ...(request.behavior.reuse !== undefined ? { reuse: request.behavior.reuse } : {}),
-      ...(request.behavior.newWindow !== undefined ? { newWindow: request.behavior.newWindow } : {}),
     });
-    const params = {
-      handler: selected.id,
-      sender: context.sender,
-      archetype,
-      action,
-      convention: expectedConvention,
-      ...(request.payload !== undefined ? { payload: request.payload } : {}),
-      ...(behavior !== undefined ? { behavior } : {}),
-    };
     const startedAt = Date.now();
-    let target: { readonly windowId: string };
     try {
-      const reuse = params.behavior?.newWindow !== true && params.behavior?.reuse !== false;
-      const caller = windows.findByCatalogId(params.sender);
-      const activeTarget = await store.getActive(params.handler);
+      const reuse = behavior?.reuse !== false;
+      const caller = windows.findByCatalogId(context.sender);
+      const activeTarget = await store.getActive(selected.id);
       if (!activeTarget) throw new Error("Intent handler is no longer installed");
-      const existingTarget = reuse ? windows.findByCatalogId(params.handler, activeTarget.artifactHash) : undefined;
-      const replaceCaller = params.behavior?.focus !== false && caller !== undefined && caller.identity.catalogId !== params.handler;
-      const managed = existingTarget ?? await windows.create(params.handler, reuse, { deferLayout: replaceCaller });
+      const existingTarget = reuse ? windows.findByCatalogId(selected.id, activeTarget.artifactHash) : undefined;
+      const replaceCaller = behavior?.focus !== false && caller !== undefined && caller.identity.catalogId !== selected.id;
+      const managed = existingTarget ?? await windows.create(selected.id, reuse, { deferLayout: replaceCaller });
       // Self-dispatch cannot await its own startup without deadlocking. Other
       // senders wait until target listeners are ready before delivery.
-      if (managed.identity.catalogId !== params.sender) await managed.ready;
+      if (managed.identity.catalogId !== context.sender) await managed.ready;
       if (!existingTarget || managed.launch?.type === "intent") {
         windows.setLaunchDescriptor(managed.identity.windowId, {
-          type: "intent", sender: params.sender, convention: params.convention,
-          ...(params.payload === undefined ? {} : { payload: params.payload }),
+          type: "intent", sender: context.sender, convention,
+          ...(request.payload === undefined ? {} : { payload: request.payload }),
         });
       }
-      // Current NAP-INTENT delivery carries the runtime-derived sender catalog
-      // identifier. Existing napplets receive it over the live INC carrier.
-      managed.identity.source.postMessage({
-        type: "inc.event", topic: params.convention, sender: params.sender,
-        ...(params.payload === undefined ? {} : { payload: params.payload }),
-      }, "*");
-      if (params.behavior?.focus === false) windows.show(managed.identity.windowId);
+      const delivery: IntentDeliveryView = {
+        sender: context.sender,
+        archetype,
+        action,
+        convention,
+        ...(request.payload === undefined ? {} : { payload: request.payload }),
+      };
+      if (options.deliverIntent && options.deliverIntent(managed.identity.windowId, delivery) === false) {
+        throw new Error("Intent delivery unavailable");
+      }
+      if (behavior?.focus === false) windows.show(managed.identity.windowId);
       else windows.focus(managed.identity.windowId, caller?.identity.windowId);
-      telemetry.record("intent.completed", Date.now() - startedAt, { handler: params.handler });
-      target = { windowId: managed.identity.windowId };
+      telemetry.record("intent.completed", Date.now() - startedAt, { handler: selected.id });
     } catch {
       return reject("invoke failed");
     }
-    return {
-      ok: true, archetype, action, handled: true,
-      handler: selected.id, windowId: target.windowId, convention: expectedConvention,
-    };
+    return { ok: true, archetype, action, convention, handler: selected.id };
   };
 
   const notifyChanged = (archetype: string): void => {
@@ -352,9 +339,16 @@ export function registerIntentService(runtime: Runtime, store: PackageStore, win
     notifyChanged,
   };
 
-  const sendRejected = (send: (message: Record<string, unknown>) => void, id: string, error: string, archetype: string, action: string): void => {
-    send({ type: "intent.invoke.result", id, result: { ok: false, archetype, action, handled: false, error } });
+  const sendRejected = (send: (message: Record<string, unknown>) => void, id: string, error: string): void => {
+    send({ type: "intent.invoke.result", id, result: { ok: false, error } });
   };
+
+  const unavailable = (archetype: unknown): IntentAvailabilityView => ({
+    archetype: typeof archetype === "string" ? archetype : "",
+    available: false,
+    candidates: [],
+    hasDefault: false,
+  });
 
   const handler: ServiceHandler = {
     descriptor: { name: "intent", version: "1.0.0", description: "NAP-INTENT archetype intent dispatch — invoke/available/handlers" },
@@ -371,36 +365,36 @@ export function registerIntentService(runtime: Runtime, store: PackageStore, win
       if (message.type === "intent.invoke") {
         const validation = validateIntentRequest(envelope.request);
         if ("error" in validation) {
-          sendRejected(reply, id, validation.error, validation.archetype, validation.action);
+          sendRejected(reply, id, validation.error);
           return;
         }
         const sender = runtimeContext?.resolveDTag(windowId);
         if (!sender) {
-          sendRejected(reply, id, "invoke rejected", validation.request.archetype, validation.request.action ?? "open");
+          sendRejected(reply, id, "invoke rejected");
           return;
         }
         void resolver.invoke(validation.request, { sender }).then(
           (result) => reply({ type: "intent.invoke.result", id, result }),
-          () => sendRejected(reply, id, "invoke rejected", validation.request.archetype, validation.request.action ?? "open"),
+          () => sendRejected(reply, id, "invoke rejected"),
         ).catch(() => undefined);
         return;
       }
       if (message.type === "intent.available") {
         const archetype = envelope.archetype;
         if (typeof archetype !== "string" || archetype.length === 0) {
-          reply({ type: "intent.available.result", id, error: "invalid archetype" });
+          reply({ type: "intent.available.result", id, availability: unavailable(archetype), error: "invalid archetype" });
           return;
         }
         void resolver.available(archetype).then(
           (availability) => reply({ type: "intent.available.result", id, availability }),
-          (error: unknown) => reply({ type: "intent.available.result", id, error: error instanceof Error ? error.message : "intent request failed" }),
+          () => reply({ type: "intent.available.result", id, availability: unavailable(archetype), error: "catalog unavailable" }),
         ).catch(() => undefined);
         return;
       }
       if (message.type === "intent.handlers") {
         void resolver.handlers().then(
           (handlers) => reply({ type: "intent.handlers.result", id, handlers }),
-          (error: unknown) => reply({ type: "intent.handlers.result", id, error: error instanceof Error ? error.message : "intent request failed" }),
+          () => reply({ type: "intent.handlers.result", id, handlers: [], error: "catalog unavailable" }),
         ).catch(() => undefined);
       }
     },

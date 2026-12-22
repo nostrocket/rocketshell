@@ -9,6 +9,8 @@ export interface ShellSettings {
   readonly lookupRelays: readonly string[];
   /** Blossom servers used when the account has not published a BUD-03 list. */
   readonly backupBlossomServers: readonly string[];
+  /** Explicit opt-in for loopback plaintext HTTP resource/link requests (NAP-RESOURCE). */
+  readonly allowInsecureHttp: boolean;
 }
 
 export interface ShellSettingsStore {
@@ -48,7 +50,8 @@ export function createShellSettingsStore(
       theme: isThemePreference(record.theme) ? record.theme : defaults.theme,
       backupRelays: readList(record.backupRelays, defaults.backupRelays),
       lookupRelays: readList(record.lookupRelays, defaults.lookupRelays),
-      backupBlossomServers: readList(record.backupBlossomServers, defaults.backupBlossomServers)
+      backupBlossomServers: readList(record.backupBlossomServers, defaults.backupBlossomServers),
+      allowInsecureHttp: typeof record.allowInsecureHttp === "boolean" ? record.allowInsecureHttp : defaults.allowInsecureHttp
     };
   };
 
@@ -75,7 +78,8 @@ export function createShellSettingsStore(
         theme: patch.theme !== undefined && isThemePreference(patch.theme) ? patch.theme : settings.theme,
         backupRelays: patch.backupRelays !== undefined ? readList(patch.backupRelays, settings.backupRelays) : settings.backupRelays,
         lookupRelays: patch.lookupRelays !== undefined ? readList(patch.lookupRelays, settings.lookupRelays) : settings.lookupRelays,
-        backupBlossomServers: patch.backupBlossomServers !== undefined ? readList(patch.backupBlossomServers, settings.backupBlossomServers) : settings.backupBlossomServers
+        backupBlossomServers: patch.backupBlossomServers !== undefined ? readList(patch.backupBlossomServers, settings.backupBlossomServers) : settings.backupBlossomServers,
+        allowInsecureHttp: patch.allowInsecureHttp !== undefined ? patch.allowInsecureHttp === true : settings.allowInsecureHttp
       });
     },
     reset() {

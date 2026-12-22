@@ -4,7 +4,7 @@
   FORM: User-pinned problem-detail composition extended from sibling tracker UI.
   FINISH: Operate mode; responsive sandbox controls, visible state, restrained motion.
 */
-import { identity, inc, intent, outbox, resource, type OutboxSubscription, type RelayEventResult, type Subscription } from "@napplet/sdk";
+import { identity, intent, outbox, resource, type OutboxSubscription, type RelayEventResult, type Subscription } from "@napplet/sdk";
 import { gsap } from "gsap";
 import "./styles.css";
 import {
@@ -445,7 +445,7 @@ async function requestMerits() {
   setLiveStatus(`Opening merit request for ${problem.title}…`);
   try {
     const result = await openAdjacentMeritRequest(intent, problem.title);
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "No compatible merit request composer is available.");
+    if (!result.ok) throw new Error(result.error ?? "No compatible merit request composer is available.");
     setLiveStatus(`Merit request composer opened for ${problem.title}.`);
   } catch (error) {
     console.error("Merit request intent failed", { problemId: problem.problemId, error });
@@ -461,8 +461,8 @@ async function reportRelated() {
   if (!problem) return;
   setLiveStatus("Opening related problem composer…");
   try {
-    const result = await intent.invoke({ archetype: "composer", action: "problem-child", convention: "napplet:composer/problem-child", payload: { problemId: problem.problemId }, behavior: { focus: true, reuse: true } });
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "No compatible problem composer is available.");
+    const result = await intent.invoke("napplet:composer/problem-child", { payload: { problemId: problem.problemId }, behavior: { focus: true, reuse: true } });
+    if (!result.ok) throw new Error(result.error ?? "No compatible problem composer is available.");
     setLiveStatus("Related problem composer opened.");
   } catch (error) { setLiveStatus(error instanceof Error ? error.message : "Problem composer could not be opened."); }
 }
@@ -471,8 +471,8 @@ async function editProblem() {
   if (!problem || !mayEditProblem(problem, pubkey, ancestorOwners)) return;
   setLiveStatus("Opening problem editor…");
   try {
-    const result = await intent.invoke({ archetype: "composer", action: "problem-edit", convention: "napplet:composer/problem-edit", payload: { problemId: problem.problemId }, behavior: { focus: true, reuse: true } });
-    if (!result.ok || !result.handled) throw new Error(result.error ?? "No compatible problem editor is available.");
+    const result = await intent.invoke("napplet:composer/problem-edit", { payload: { problemId: problem.problemId }, behavior: { focus: true, reuse: true } });
+    if (!result.ok) throw new Error(result.error ?? "No compatible problem editor is available.");
     setLiveStatus("Problem editor opened.");
   } catch (error) {
     console.error("Problem editor intent failed", { problemId: problem.problemId, error });
@@ -760,7 +760,8 @@ async function openProblemRevision(revisionId: string) {
 async function start() {
   showSetup();
   try {
-    intentSubscription = inc.on("napplet:note/open", (event) => {
+    intentSubscription = intent.onDelivery((event) => {
+      if (event.convention !== "napplet:note/open") return;
       intentReceived = true;
       if (!isNoteOpenPayload(event.payload)) {
         showSetup("Incoming problem-open request has an invalid event target.");

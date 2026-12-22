@@ -1,10 +1,10 @@
 import type { Runtime, ServiceHandler } from "@kehto/runtime";
 import type { ShellBridge } from "@kehto/shell";
-import { createIdentityService, createOutboxService, createRelayPoolOutboxRouter, createRelayPoolService } from "@kehto/services";
+import { createIdentityService, createRelayPoolOutboxRouter, createRelayPoolService } from "@kehto/services";
 import { getInboxes, getOutboxes, kinds } from "applesauce-core/helpers";
 import type { NostrEvent as CoreNostrEvent } from "applesauce-core/helpers/event";
 import type { Filter } from "applesauce-core/helpers/filter";
-import { accounts, eventStore, ingress, openRelayStream, publisher, relayPolicy, relayPool, telemetry, validateFilters } from "@platform/nostr-engine";
+import { accounts, createRelayPolicy, eventStore, ingress, openRelayStream, publisher, relayPolicy, relayPool, telemetry, validateFilters } from "@platform/nostr-engine";
 import { verifyEvent } from "nostr-tools/pure";
 import { createRelayConfiguration, type PlatformRelayConfiguration } from "./relay-configuration.js";
 import { castUser } from "applesauce-common/casts";
@@ -12,10 +12,16 @@ import { createIdentityProviders } from "./identity-providers.js";
 import type { IdentityProviders } from "./identity-providers.js";
 import { limitServiceSubscriptions } from "./subscription-limit.js";
 import { createStoreAwareOutboxRouter } from "./store-aware-outbox-router.js";
+import { decryptIncomingEvent } from "./incoming-decryption.js";
+import { guardRelayServiceHandler } from "./relay-service-guard.js";
+import { createShellOutboxService, type OutboxPublishConsentContext } from "./outbox-service.js";
 
 /** How long to wait for another user's NIP-65 list before routing without it. */
 const RELAY_LIST_TIMEOUT_MS = 4_000;
 const NIP_65_RELAYS_PER_CATEGORY = 4;
+
+/** Strict policy for napplet-supplied relay URLs; host-configured relays stay shell-owned. */
+const nappletRelayPolicy = createRelayPolicy();
 
 export const limitNip65RelayList = (relays: readonly string[]): string[] =>
   [...new Set(relays)].slice(0, NIP_65_RELAYS_PER_CATEGORY);
@@ -60,7 +66,14 @@ const usesEphemeralFallback = (pubkey: string, fallback: RelayListFallback): boo
   return !stored || (stored.read.length === 0 && stored.write.length === 0);
 };
 
-export interface CoreServiceOptions { readonly discoveryRelays?: readonly string[]; readonly directReadRelays: readonly string[]; readonly directWriteRelays: readonly string[]; readonly relayConfiguration?: PlatformRelayConfiguration }
+export interface CoreServiceOptions {
+  readonly discoveryRelays?: readonly string[];
+  readonly directReadRelays: readonly string[];
+  readonly directWriteRelays: readonly string[];
+  readonly relayConfiguration?: PlatformRelayConfiguration;
+  /** Shell consent gate invoked before NAP-OUTBOX signs and publishes an event. */
+  readonly requestOutboxPublishConsent?: (context: OutboxPublishConsentContext) => boolean | Promise<boolean>;
+}
 export interface CoreServiceRegistration { readonly identity: IdentityProviders; close(): void }
 
 export function createOutboxRelayPool(readRelays: readonly string[], writeRelays: readonly string[]) {
@@ -94,18 +107,39 @@ export function registerCoreServices(shell: Pick<ShellBridge, "runtime" | "publi
     readRelays,
     writeRelays
   });
-  const relayService = limitServiceSubscriptions(createRelayPoolService({
-    subscribe(filters, callback, relayUrls) {
-      const selected = relayPolicy.select(relayUrls?.length ? relayUrls : readRelays, "read");
+  const relayBaseService = limitServiceSubscriptions(createRelayPoolService({
+    subscribe(filters, callback, relayUrls, fromHint) {
+      let selected: string[];
+      try {
+        selected = fromHint
+          ? nappletRelayPolicy.select(relayUrls ?? [], "explicit")
+          : relayPolicy.select(relayUrls?.length ? relayUrls : readRelays, "read");
+      } catch {
+        return { unsubscribe() { /* policy denied */ } };
+      }
+      let queue: Promise<void> = Promise.resolve();
       const handle = openRelayStream(relayPool, ingress, selected, validateFilters(filters as Filter[]), {
-        event: (event) => callback(event), eose: () => callback("EOSE")
+        event: (event) => {
+          queue = queue.then(async () => {
+            const decrypted = await decryptIncomingEvent(event as CoreNostrEvent);
+            if (decrypted) callback(decrypted);
+          }).catch(() => {});
+        },
+        eose: () => { void queue.then(() => callback("EOSE")); }
       }, 15_000, telemetry);
       return { unsubscribe: () => handle.close() };
     },
     async publish(event) { await publisher.publishSigned(writeRelays, event as CoreNostrEvent); },
+    async publishToRelays(relayUrls, event) {
+      const selected = relayPolicy.select([...relayUrls], "write");
+      if (selected.length === 0) throw new Error("no relay configured");
+      await publisher.publishSigned(selected, event as CoreNostrEvent);
+    },
     selectRelayTier() { return [...readRelays]; },
+    selectPublishRelayTier() { return [...writeRelays]; },
     isAvailable() { return readRelays.length > 0 || writeRelays.length > 0; }
   }), { subscribe: "relay.subscribe", close: "relay.close", closed: "relay.closed" });
+  const relayService = guardRelayServiceHandler(relayBaseService, nappletRelayPolicy);
   runtime.registerService("relay", relayService);
   const identityProviders = createIdentityProviders(readRelays);
   runtime.registerService("identity", createIdentityService({
@@ -122,36 +156,61 @@ export function registerCoreServices(shell: Pick<ShellBridge, "runtime" | "publi
     getBadges: (pubkey) => identityProviders.getBadges(pubkey)
   }));
   const outboxPool = createOutboxRelayPool(readRelays, writeRelays);
+  const relayListSources = new Map<string, "cache" | "nip65" | "fallback">();
   const relayOutboxRouter = createRelayPoolOutboxRouter({
     relayPool: outboxPool,
-    // Freshness, deduplication and the network fetch all live in the event store and its loader
-    // now; this used to be a hand-rolled TTL cache with its own discovery query.
+    // Account NIP-65 lists already present in the shared EventStore are cache-sourced and
+    // resolved synchronously; only uncached authors open network discovery.
     loadRelayLists: (pubkeys) => {
       const fallback = currentRelayFallback();
       const requested = [...new Set(pubkeys)];
-      const toMap = (entries: Iterable<readonly [string, RelayList]>): Map<string, RelayList> =>
-        new Map([...entries].filter(([, list]) => list.read.length > 0 || list.write.length > 0));
-      const loadEphemeral = (pubkey: string): RelayList =>
-        resolveRelayList(pubkey, storedRelayList(pubkey) ?? { read: [], write: [] }, fallback);
-      // The active disposable identity's NIP-65 list can only exist in this session's shared
-      // store, so resolve it without opening relay discovery or waiting on its timeout.
-      if (requested.length > 0 && requested.every((pubkey) => fallback.ephemeral && pubkey === fallback.activePubkey)) {
-        return toMap(requested.map((pubkey) => [pubkey, loadEphemeral(pubkey)] as const));
+      const entries = new Map<string, RelayList>();
+      const pending: Promise<[string, RelayList]>[] = [];
+      const toMap = (source: Map<string, RelayList>): Map<string, RelayList> =>
+        new Map([...source].filter(([, list]) => list.read.length > 0 || list.write.length > 0));
+      for (const pubkey of requested) {
+        const stored = storedRelayList(pubkey);
+        if (stored && (stored.read.length > 0 || stored.write.length > 0)) {
+          entries.set(pubkey, {
+            read: limitNip65RelayList(stored.read),
+            write: limitNip65RelayList(stored.write)
+          });
+          relayListSources.set(pubkey, "cache");
+          continue;
+        }
+        if (fallback.ephemeral && pubkey === fallback.activePubkey) {
+          const resolved = resolveRelayList(pubkey, stored ?? { read: [], write: [] }, fallback);
+          if (resolved.read.length > 0 || resolved.write.length > 0) entries.set(pubkey, resolved);
+          relayListSources.set(pubkey, "fallback");
+          continue;
+        }
+        pending.push((async (): Promise<[string, RelayList]> => {
+          const user = castUser(pubkey, eventStore);
+          const [read, write] = await Promise.all([
+            user.inboxes$.$first<string[]>(RELAY_LIST_TIMEOUT_MS, []),
+            user.outboxes$.$first<string[]>(RELAY_LIST_TIMEOUT_MS, [])
+          ]);
+          const resolved = resolveRelayList(pubkey, { read, write }, fallback);
+          relayListSources.set(pubkey, resolved.read.length > 0 || resolved.write.length > 0 ? "nip65" : "fallback");
+          return [pubkey, resolved];
+        })());
       }
-      return Promise.all(requested.map(async (pubkey): Promise<[string, RelayList]> => {
-        if (fallback.ephemeral && pubkey === fallback.activePubkey) return [pubkey, loadEphemeral(pubkey)];
-        const user = castUser(pubkey, eventStore);
-        const [read, write] = await Promise.all([
-          user.inboxes$.$first<string[]>(RELAY_LIST_TIMEOUT_MS, []),
-          user.outboxes$.$first<string[]>(RELAY_LIST_TIMEOUT_MS, [])
-        ]);
-        return [pubkey, resolveRelayList(pubkey, { read, write }, fallback)];
-      })).then((entries) => toMap(entries));
+      if (pending.length === 0) return toMap(entries);
+      return Promise.all(pending).then((loaded) => {
+        for (const [pubkey, list] of loaded) entries.set(pubkey, list);
+        return toMap(entries);
+      });
     },
     fallbackRelays: readRelays,
+    getSignerPubkey: () => accounts.publicKey,
     signEvent: (template) => accounts.sign(template),
     verifyEvent: (event) => verifyEvent({ id: event.id, pubkey: event.pubkey, created_at: event.created_at, kind: event.kind, tags: event.tags.map((tag) => [...tag]), content: event.content, sig: event.sig }),
-    isRelayAllowed: (url) => { try { relayPolicy.normalize(url, "explicit"); return true; } catch { return false; } },
+    isRelayAllowed: (url) => {
+      // Host-configured tiers stay usable (including local development relays); napplet-supplied
+      // explicit relays and discovered NIP-65 URLs must pass the strict public-relay policy.
+      if (readRelays.includes(url) || writeRelays.includes(url)) return true;
+      try { nappletRelayPolicy.normalize(url, "explicit"); return true; } catch { return false; }
+    },
     defaultTimeoutMs: 4_000
   });
   const outboxRouter = createStoreAwareOutboxRouter({
@@ -160,14 +219,25 @@ export function registerCoreServices(shell: Pick<ShellBridge, "runtime" | "publi
       const plan = await relayOutboxRouter.resolveRelays(target);
       const fallback = currentRelayFallback();
       const targets = target.authors ?? (target.pubkey ? [target.pubkey] : []);
-      return targets.length > 0
-        && targets.every((pubkey) => usesEphemeralFallback(pubkey, fallback))
-        && plan.relays.length > 0
-        ? { ...plan, source: "fallback" as const }
-        : plan;
+      let source = plan.source;
+      if (source === "nip65" && targets.length > 0) {
+        if (targets.every((pubkey) => relayListSources.get(pubkey) === "cache")) {
+          source = "cache";
+        } else if (targets.every((pubkey) => usesEphemeralFallback(pubkey, fallback)) && plan.relays.length > 0) {
+          source = "fallback";
+        }
+      }
+      return source === plan.source ? plan : { ...plan, source };
     }
   }, eventStore);
-  const outboxService = limitServiceSubscriptions(createOutboxService({ router: outboxRouter }), {
+  const outboxService = limitServiceSubscriptions(createShellOutboxService({
+    router: outboxRouter,
+    explicitRelayPolicy: nappletRelayPolicy,
+    fallbackReadRelays: readRelays,
+    fallbackWriteRelays: writeRelays,
+    decryptEvent: decryptIncomingEvent,
+    ...(options.requestOutboxPublishConsent ? { requestPublishConsent: options.requestOutboxPublishConsent } : {})
+  }), {
     subscribe: "outbox.subscribe", close: "outbox.close", closed: "outbox.closed"
   });
   runtime.registerService("outbox", outboxService);

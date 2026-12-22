@@ -67,7 +67,7 @@ test("tree selection changes palette without changing card footprint", async ({ 
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -104,7 +104,7 @@ test("tree growth scrolls inside its pane without reflowing cards", async ({ pag
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -149,7 +149,7 @@ test("long child list scrolls inside its pane", async ({ page }) => {
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -199,7 +199,7 @@ test("mobile page owns child-list scrolling without horizontal overflow", async 
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -241,7 +241,7 @@ test("filter controls fit without horizontal scrolling", async ({ page }) => {
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });
@@ -279,7 +279,7 @@ test("tree depth uses vertical indentation guides without SVG connectors", async
         },
         intent: {
           available: async () => ({ available: false, candidates: [] }),
-          invoke: async () => ({ ok: false, handled: false })
+          invoke: async () => ({ ok: false, error: "no handler" })
         }
       }
     });

@@ -146,32 +146,40 @@ describe("shell adapter lifecycle", () => {
     expect(publish).toHaveBeenCalledOnce();
     adapter.close(); engine.shutdownNostrServices();
   });
-  it("delivers identity changes only to authorized live windows", async () => {
+  it("revokes a binding on post-handoff window messages", async () => {
+    const { engine, adapters } = await freshAdapters();
+    const onNappletRevoked = vi.fn();
+    const adapter = adapters.createPlatformShellAdapter({
+      discoveryRelays: [], readRelays: [], writeRelays: [], createWindow: () => null,
+      onNappletRevoked
+    });
+    const shell = createShellBridge(adapter);
+    const source = { postMessage: vi.fn() };
+    originRegistry.register(source as unknown as Window, "window-1", { dTag: "app", aggregateHash: "a".repeat(64) });
+    shell.handleMessage({ source, origin: "null", data: { type: "shell.ready" } } as unknown as MessageEvent);
+    expect(originRegistry.getIframeWindow("window-1")).toBeNull();
+    expect(onNappletRevoked).toHaveBeenCalledWith(expect.objectContaining({ windowId: "window-1", reason: "window-message" }));
+    shell.destroy(); adapter.close(); engine.shutdownNostrServices();
+  });
+  it("delivers shell pushes over the bound NIP-5D port", async () => {
     const { engine, adapters } = await freshAdapters();
     const adapter = adapters.createPlatformShellAdapter({
       discoveryRelays: [], readRelays: [], writeRelays: [], createWindow: () => null
     });
     const shell = createShellBridge(adapter);
-    const allowedSource = { postMessage: vi.fn() }; const deniedSource = { postMessage: vi.fn() };
-    for (const [windowId, source, dTag] of [["allowed", allowedSource, "allowed-app"], ["denied", deniedSource, "denied-app"]] as const) {
-      originRegistry.register(source as unknown as Window, windowId, { dTag, aggregateHash: "a".repeat(64) });
-      originRegistry.setEnvironment(source as unknown as Window, { capabilities: { domains: ["identity"] }, services: [] });
-      shell.runtime.sessionRegistry.register(windowId, {
-        pubkey: "", windowId, origin: "null", type: "napplet", dTag, aggregateHash: "a".repeat(64),
-        registeredAt: Date.now(), instanceId: `${windowId}-instance`, provenance: "nip-5d"
-      });
-      shell.runtime.aclState.grant("", dTag, "a".repeat(64), "identity:read");
-      shell.handleMessage({ source, origin: "null", data: { type: "shell.ready" } } as unknown as MessageEvent);
-      source.postMessage.mockClear();
-    }
-    shell.runtime.aclState.revoke("", "denied-app", "a".repeat(64), "identity:read");
-    expect(originRegistry.getIframeWindow("allowed")).toBe(allowedSource);
-    expect(originRegistry.getEnvironment(allowedSource as unknown as Window)?.capabilities.domains).toContain("identity");
-    expect(shell.runtime.aclState.check("", "allowed-app", "a".repeat(64), "identity:read")).toBe(true);
+    const source = {};
+    originRegistry.register(source as unknown as Window, "allowed", { dTag: "allowed-app", aggregateHash: "a".repeat(64) });
+    originRegistry.setEnvironment(source as unknown as Window, { capabilities: { domains: ["identity", "shell"] }, services: [] });
+    shell.runtime.aclState.grant("", "allowed-app", "a".repeat(64), "identity:read");
+    const channel = new MessageChannel();
+    const received = new Promise<unknown>((resolve) => { channel.port1.onmessage = (event) => resolve(event.data); });
+    channel.port1.start?.();
+    shell.handleMessage({ source, origin: "null", data: { type: "napplet.hello" }, ports: [channel.port2] } as unknown as MessageEvent);
+    expect(shell.runtime.sessionRegistry.getEntryByWindowId("allowed")?.dTag).toBe("allowed-app");
     shell.publishIdentityChanged("");
-    expect(allowedSource.postMessage).toHaveBeenCalledWith({ type: "identity.changed", pubkey: "" }, "*");
-    expect(deniedSource.postMessage).not.toHaveBeenCalled();
-    originRegistry.unregister("allowed"); originRegistry.unregister("denied");
+    await expect(received).resolves.toEqual({ type: "identity.changed", pubkey: "" });
+    channel.port1.close();
+    originRegistry.unregister("allowed");
     shell.destroy(); adapter.close(); engine.shutdownNostrServices();
   });
 });

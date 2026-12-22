@@ -18,6 +18,8 @@ export interface ResolvedNappletDomains {
 export function resolveNappletDomains(request: NappletDomainRequest, wired: ReadonlySet<string>): ResolvedNappletDomains {
   const exposed: string[] = [];
   const seen = new Set<string>();
+  // NAP-SHELL is protocol-mandatory for every napplet when the host wires it.
+  if (wired.has("shell")) { seen.add("shell"); exposed.push("shell"); }
   for (const domain of [...request.requiredDomains, ...request.optionalDomains]) {
     if (!wired.has(domain) || seen.has(domain)) continue;
     seen.add(domain);

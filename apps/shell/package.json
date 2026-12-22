@@ -13,9 +13,9 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@kehto/shell": "0.20.0",
-    "@napplet/core": "0.31.1",
-    "@napplet/nap": "0.31.1",
+    "@kehto/shell": "0.40.0",
+    "@napplet/core": "0.46.0",
+    "@napplet/nap": "0.45.1",
     "@platform/host-services": "workspace:*",
     "@platform/kehto-adapters": "workspace:*",
     "@platform/napplet-gateway": "workspace:*",
