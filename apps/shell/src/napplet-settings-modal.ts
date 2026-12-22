@@ -10,7 +10,7 @@ export interface NappletSettingsModalOptions {
   readonly reducedMotion?: boolean;
 }
 
-type JsonRecord = Record<string, unknown>;
+export type JsonRecord = Record<string, unknown>;
 
 const isRecord = (value: unknown): value is JsonRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -29,7 +29,7 @@ const orderValue = (schema: JsonRecord): number | undefined => {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 };
 
-const sortedPropertyKeys = (schema: JsonRecord): string[] => {
+export const sortedPropertyKeys = (schema: JsonRecord): string[] => {
   const properties = schema.properties;
   if (!isRecord(properties)) return [];
   return Object.keys(properties).sort((left, right) => {
@@ -40,6 +40,55 @@ const sortedPropertyKeys = (schema: JsonRecord): string[] => {
     if (a === undefined && b !== undefined) return 1;
     return left.localeCompare(right);
   });
+};
+
+const schemaType = (schema: JsonRecord): string =>
+  typeof schema.type === "string" ? schema.type : Array.isArray(schema.type) ? String(schema.type[0]) : "string";
+
+export type SettingsControlKind = "group" | "select" | "checkbox" | "number" | "textarea" | "text";
+
+export const isSecretSetting = (schema: JsonRecord): boolean => schema["x-napplet-secret"] === true;
+
+export const settingsControlKind = (schema: JsonRecord): SettingsControlKind => {
+  const type = schemaType(schema);
+  if (type === "object") return "group";
+  if (Array.isArray(schema.enum)) return "select";
+  if (type === "boolean") return "checkbox";
+  if (type === "number" || type === "integer") return "number";
+  if (type === "array") return "textarea";
+  return "text";
+};
+
+export const settingsTextInputType = (schema: JsonRecord): string => {
+  if (isSecretSetting(schema)) return "password";
+  if (typeof schema.format === "string") {
+    if (schema.format === "email") return "email";
+    if (schema.format === "uri") return "url";
+    if (schema.format === "date") return "date";
+    if (schema.format === "date-time") return "datetime-local";
+    if (schema.format === "color") return "color";
+  }
+  return "text";
+};
+
+export const settingsInitialTextValue = (schema: JsonRecord, current: unknown): string =>
+  !isSecretSetting(schema) && typeof current === "string" ? current : "";
+
+export const nappletSettingsSections = (
+  schema: JsonRecord,
+  requestedSection?: string
+): Array<{ section: string; keys: string[] }> => {
+  const sections = new Map<string, string[]>();
+  for (const key of sortedPropertyKeys(schema)) {
+    const section = sectionName(propertySchema(schema, key));
+    const list = sections.get(section) ?? [];
+    list.push(key);
+    sections.set(section, list);
+  }
+  const entries = [...sections.entries()].map(([section, keys]) => ({ section, keys }));
+  if (requestedSection === undefined) return entries;
+  const match = entries.find((entry) => entry.section === requestedSection);
+  return match ? [match] : entries;
 };
 
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -156,17 +205,18 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
 
   const renderField = (container: HTMLElement, schema: JsonRecord, path: readonly string[], key: string): void => {
     const current = getAt(value, path, key);
-    const secret = schema["x-napplet-secret"] === true;
+    const secret = isSecretSetting(schema);
     const wrapper = element("div", "napplet-settings-field");
     const label = element("label", "napplet-settings-label");
     const labelText = typeof schema.title === "string" ? schema.title : key;
     label.append(document.createTextNode(labelText));
     const inputId = `napplet-setting-${Math.random().toString(36).slice(2)}`;
     const inputHost = element("div", "napplet-settings-control");
-    const type = typeof schema.type === "string" ? schema.type : Array.isArray(schema.type) ? String(schema.type[0]) : "string";
+    const type = schemaType(schema);
+    const control = settingsControlKind(schema);
     const editable = () => { scheduleCommit(); };
 
-    if (type === "object") {
+    if (control === "group") {
       const group = element("fieldset", "napplet-settings-group");
       group.append(element("legend", undefined, labelText));
       const nested = sortedPropertyKeys(schema);
@@ -179,10 +229,11 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
     }
     label.htmlFor = inputId;
     let input: HTMLElement;
-    if (Array.isArray(schema.enum)) {
+    if (control === "select") {
       const select = element("select");
       select.id = inputId;
-      schema.enum.forEach((entryValue, index) => {
+      const enumValues: unknown[] = Array.isArray(schema.enum) ? schema.enum : [];
+      enumValues.forEach((entryValue) => {
         const option = element("option", undefined, typeof entryValue === "string" ? entryValue : JSON.stringify(entryValue));
         option.value = JSON.stringify(entryValue);
         select.append(option);
@@ -193,14 +244,14 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
         editable();
       });
       input = select;
-    } else if (type === "boolean") {
+    } else if (control === "checkbox") {
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.id = inputId;
       checkbox.checked = current === true;
       checkbox.addEventListener("change", () => { setAt(value, path, key, checkbox.checked); editable(); });
       input = checkbox;
-    } else if (type === "number" || type === "integer") {
+    } else if (control === "number") {
       const number = element("input");
       number.type = "number";
       number.id = inputId;
@@ -224,7 +275,7 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
         return undefined;
       });
       input = number;
-    } else if (type === "array") {
+    } else if (control === "textarea") {
       const textarea = element("textarea");
       textarea.id = inputId;
       textarea.rows = 3;
@@ -251,19 +302,12 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
     } else {
       const text = element("input");
       text.id = inputId;
-      text.type = secret ? "password" : "text";
+      text.type = settingsTextInputType(schema);
       if (secret) text.autocomplete = "off";
       if (typeof schema.minLength === "number") text.minLength = schema.minLength;
       if (typeof schema.maxLength === "number") text.maxLength = schema.maxLength;
-      if (!secret && typeof current === "string") text.value = current;
+      text.value = settingsInitialTextValue(schema, current);
       if (secret && current === undefined) text.placeholder = "Not set - leave blank to omit";
-      if (typeof schema.format === "string") {
-        if (schema.format === "email") text.type = "email";
-        else if (schema.format === "uri") text.type = "url";
-        else if (schema.format === "date") text.type = "date";
-        else if (schema.format === "date-time") text.type = "datetime-local";
-        else if (schema.format === "color") text.type = "color";
-      }
       text.addEventListener("input", () => {
         if (secret) {
           if (text.value === "") setAt(value, path, key, undefined);
@@ -295,20 +339,8 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
     container.append(wrapper);
   };
 
-  const topProperties = sortedPropertyKeys(options.schema);
-  const sections = new Map<string, string[]>();
-  for (const key of topProperties) {
-    const section = sectionName(propertySchema(options.schema, key));
-    const list = sections.get(section) ?? [];
-    list.push(key);
-    sections.set(section, list);
-  }
-  const requestedSection = options.section;
-  const sectionKeys = requestedSection !== undefined && sections.has(requestedSection)
-    ? [requestedSection]
-    : [...sections.keys()];
-  for (const section of sectionKeys) {
-    const keys = sections.get(section) ?? [];
+  const settingsSections = nappletSettingsSections(options.schema, options.section);
+  for (const { section, keys } of settingsSections) {
     if (keys.length === 0) continue;
     const group = element("section", "napplet-settings-section");
     if (section) group.append(element("h3", undefined, section));
@@ -317,7 +349,7 @@ export function openNappletSettingsModal(options: NappletSettingsModalOptions): 
     }
     body.append(group);
   }
-  if (topProperties.length === 0) {
+  if (settingsSections.length === 0) {
     body.append(element("p", "napplet-settings-empty", "This napplet has no configurable settings."));
   }
 
