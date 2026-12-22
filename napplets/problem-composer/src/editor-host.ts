@@ -6,6 +6,7 @@
 import { upload } from "@napplet/sdk";
 import { createPlainMarkdownEditorFallback, createProblemMarkdownEditor, type ProblemMarkdownEditor } from "@platform/napplet-markdown-editor";
 import { attachmentMarkdown } from "./attachment";
+import { uploadToCompletion } from "./upload";
 
 export type EditorErrorReporter = (operation: string, error: unknown, details?: Readonly<Record<string, string>>) => void;
 
@@ -63,9 +64,7 @@ export function attachmentCaption(file: File): string {
 
 /** Upload one file through shell-owned Blossom storage, returning its HTTPS URL. */
 export async function uploadAttachmentFile(file: File): Promise<string> {
-  const result = await upload.upload({ data: file, filename: file.name, mimeType: file.type || undefined });
-  if (!result.ok || result.status !== "complete" || !result.url) throw new Error(result.error ?? "Media upload did not complete.");
-  return result.url;
+  return uploadToCompletion(upload, { data: file, filename: file.name, mimeType: file.type || undefined });
 }
 
 /** Upload and insert a Markdown media reference at the editor selection. */

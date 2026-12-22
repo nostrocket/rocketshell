@@ -8,6 +8,7 @@ export default defineConfig({
     title: "Request Merits",
     description: "Request merits for completed work in a Rocket.",
     requires: ["outbox", "intent", "resource", "identity", "storage"],
+    optional: ["theme"],
     archetypes: [{ slug: "composer", convention: "napplet:composer/merit-request" }],
     artifactMode: "single-file"
   })],

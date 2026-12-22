@@ -28,7 +28,8 @@ export default defineConfig({
       nappletType: "problem-composer",
       title: "Problem Composer",
       description: "Create, edit, and publish NIP-1971 problem records.",
-      requires: ["identity", "outbox", "inc", "intent", "upload"],
+      requires: ["identity", "outbox", "intent", "upload"],
+      optional: ["theme"],
       archetypes: [
         { slug: "composer", convention: "napplet:composer/problem-child" },
         { slug: "composer", convention: "napplet:composer/problem-edit" }

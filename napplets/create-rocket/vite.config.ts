@@ -8,6 +8,7 @@ export default defineConfig({
     title: "Create Rocket",
     description: "Create and publish a Sovereign Economic Community ignition event.",
     requires: ["outbox", "identity", "resource", "storage"],
+    optional: ["theme"],
     artifactMode: "single-file"
   })],
   build: { modulePreload: false },

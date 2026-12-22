@@ -8,6 +8,7 @@ export default defineConfig({
     title: "Discover Rockets",
     description: "Discover and visualize every Sovereign Economic Community rocket and its multi-root hierarchy.",
     requires: ["outbox", "resource", "identity", "storage"],
+    optional: ["theme"],
     artifactMode: "single-file"
   })],
   build: { modulePreload: false },

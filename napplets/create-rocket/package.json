@@ -12,7 +12,8 @@
       "identity",
       "resource",
       "storage"
-    ]
+    ],
+    "optional": ["theme"]
   },
   "scripts": {
     "dev": "vite build --watch",

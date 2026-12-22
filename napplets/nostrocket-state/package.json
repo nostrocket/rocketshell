@@ -8,6 +8,7 @@
     "title": "NOSTROCKET State",
     "description": "Current NOSTROCKET merit holdings and Microsubjective Blockchain state.",
     "requires": ["intent", "outbox", "resource", "identity", "storage"],
+    "optional": ["theme"],
     "archetypes": [
       {
         "slug": "rocket",

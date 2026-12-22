@@ -16,6 +16,7 @@ import { revisionPublishMessage } from "./publish-result";
 import { applyEditorAccessState } from "./editor-access";
 import { bindParentEditor, parentCoordinatesFromEditor, renderParentOptions, renderParentRows } from "./parent-editor";
 import { insertUploadedMedia, mountProblemEditor, type EditorErrorReporter } from "./editor-host";
+import { applyThemeToTarget } from "./theme";
 import type { ProblemMarkdownEditor } from "@platform/napplet-markdown-editor";
 
 const escapeHtml = (value: string) => value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character] ?? character);
@@ -308,11 +309,9 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
   }
 
   function applyTheme(theme: Theme): void {
-    container.style.setProperty("--bg", theme.colors.background);
-    container.style.setProperty("--fg", theme.colors.text);
-    container.style.setProperty("--accent", theme.colors.primary);
-    container.style.backgroundColor = theme.colors.background;
-    container.style.color = theme.colors.text;
+    if (!applyThemeToTarget(container, theme)) {
+      console.warn("Shell theme rejected because colors are not hex values; fallback palette retained", { theme });
+    }
   }
 
   async function start(): Promise<void> {
@@ -320,11 +319,11 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     pubkey = ctx.getPubkey();
     // Deliver the requested problem immediately; theme init must not delay it.
     void loadProblem(problemId);
-    const runtime = window as Window & { napplet?: { theme?: unknown } };
-    if (runtime.napplet?.theme) {
+    const runtime = window as Window & { napplet?: { theme?: { get?: unknown; onChanged?: unknown } } };
+    if (typeof runtime.napplet?.theme?.get === "function") {
       try {
         applyTheme(await themeGet());
-        themeSubscription = themeOnChanged(applyTheme);
+        if (typeof runtime.napplet.theme.onChanged === "function") themeSubscription = themeOnChanged(applyTheme);
       } catch (error) {
         console.warn("Shell theme initialization failed; fallback palette retained", { error });
       }

@@ -7,7 +7,7 @@
     "dTag": "view-problem",
     "title": "View Problem",
     "description": "View, claim, discuss, and follow one NIP-1971 problem.",
-    "requires": ["identity", "outbox", "resource", "intent", "inc"],
+    "requires": ["identity", "outbox", "resource", "intent"],
     "archetypes": [
       {
         "slug": "note",

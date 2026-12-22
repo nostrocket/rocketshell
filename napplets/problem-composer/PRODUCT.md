@@ -47,16 +47,18 @@ publish the next complete revision of an existing problem
 ## Capabilities and Constraints
 
 - Reads and publishes only through NAP-OUTBOX; identity through NAP-IDENTITY;
-  intent delivery through NAP-INC after shell archetype routing; media through
-  NAP-UPLOAD. NAP-THEME is optional and used by revise mode only.
+  intent delivery through NAP-INTENT after shell archetype routing; media through
+  NAP-UPLOAD including asynchronous status updates. NAP-THEME is optional and
+  used by revise mode only.
 - Independently buildable single-file packaged napplet using public napplet SDK
   contracts. No shell imports, ambient network, browser storage, signer, relay
   pool, or EventStore.
 - Native form submission is forbidden by the `allow-scripts` sandbox; every
   control is scripted and Ctrl/Cmd+Enter is handled explicitly.
-- `napplet-conformance` passes with only the unconditional checks (manifest,
-  wire, and lifecycle checks skip because no signed NIP-5D manifest event is
-  resolved for a local build).
+- `napplet-conformance` passes; the default local command resolves no signed
+  NIP-5D manifest event, so manifest-event and lifecycle checks skip. Supplying a
+  signed kind-35129 manifest runs all manifest checks and validates the resolved
+  artifact hash.
 
 ## Evidence on Hand
 
