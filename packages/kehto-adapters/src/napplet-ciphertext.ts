@@ -10,8 +10,13 @@
  * - NIP-04 (https://github.com/nostr-protocol/nips/blob/master/04.md): encrypted
  *   content is `<base64-ciphertext>?iv=<base64-iv>`.
  * - NIP-44 v2 (https://github.com/nostr-protocol/nips/blob/master/44.md):
- *   payload is canonical base64 of version byte 0x02 + 32-byte nonce +
- *   padded ciphertext + 32-byte MAC (decoded length 99..65603 bytes).
+ *   payload is padded canonical base64 of version byte 0x02 + 32-byte nonce +
+ *   padded ciphertext + 32-byte MAC. `decode_payload` requires at least 132
+ *   base64 chars (99 decoded bytes) and version 0x02; the theoretical maximum
+ *   payload is 4,294,967,367 decoded bytes. Version 0x02 is the first decoded
+ *   byte, so the base64 text starts with `A` followed by `g`..`v` (the second
+ *   character also encodes the nonce's high nibble; `Ag` alone is only nonce
+ *   high nibble 0x0).
  *
  * The heuristic is intentionally conservative: it matches only well-formed
  * NIP-04 and NIP-44 v2 payloads, not arbitrary strings that merely contain
@@ -22,7 +27,8 @@ import type { NappletMessage } from "@napplet/core";
 const NIP04_PATTERN = /^[A-Za-z0-9+/]+={0,2}\?iv=[A-Za-z0-9+/]+={0,2}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const NIP44_MIN_BYTES = 99;
-const NIP44_MAX_BYTES = 65603;
+const NIP44_MAX_BYTES = 4_294_967_367;
+const NIP44_MIN_CHARS = 132;
 
 function decodedBase64Length(value: string): number {
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
@@ -33,7 +39,9 @@ function decodedBase64Length(value: string): number {
 export function looksLikeNappletCiphertext(content: unknown): boolean {
   if (typeof content !== "string" || content.length === 0) return false;
   if (NIP04_PATTERN.test(content)) return true;
-  if (content.length % 4 !== 0 || !content.startsWith("Ag") || !BASE64_PATTERN.test(content)) return false;
+  if (content.length < NIP44_MIN_CHARS || content.length % 4 !== 0 || !BASE64_PATTERN.test(content)) return false;
+  const second = content.charCodeAt(1);
+  if (content[0] !== "A" || second < 103 || second > 118) return false;
   const bytes = decodedBase64Length(content);
   return bytes >= NIP44_MIN_BYTES && bytes <= NIP44_MAX_BYTES;
 }

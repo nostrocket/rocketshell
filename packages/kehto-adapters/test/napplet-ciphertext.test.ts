@@ -11,12 +11,24 @@ describe("NIP-5D napplet ciphertext heuristic", () => {
   it("recognises well-formed NIP-04 and NIP-44 v2 payloads", () => {
     expect(looksLikeNappletCiphertext("Zm9v?iv=YmFy")).toBe(true);
     expect(looksLikeNappletCiphertext("aGVsbG8=?iv=AAAA")).toBe(true);
-    const nip44Min = new Uint8Array(99);
-    nip44Min[0] = 0x02;
-    expect(looksLikeNappletCiphertext(base64(nip44Min))).toBe(true);
-    const nip44Max = new Uint8Array(65603);
-    nip44Max[0] = 0x02;
-    expect(looksLikeNappletCiphertext(base64(nip44Max))).toBe(true);
+    expect(looksLikeNappletCiphertext(
+      "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABee0G5VSK0/9YypIObAtDKfYEAjD35uVkHyB0F4DwrcNaCXlCWZKaArsGrY6M9wnuTMxWfp1RTN9Xga8no+kF5Vsb"
+    )).toBe(true);
+    for (const [noncePrefix, secondChar] of [[0x00, "g"], [0x10, "h"], [0xf0, "v"]] as const) {
+      const payload = new Uint8Array(99);
+      payload[0] = 0x02;
+      payload[1] = noncePrefix;
+      const encoded = base64(payload);
+      expect(encoded.slice(0, 2)).toBe("A" + secondChar);
+      expect(looksLikeNappletCiphertext(encoded)).toBe(true);
+    }
+    const nip44MaxSmall = new Uint8Array(65603);
+    nip44MaxSmall[0] = 0x02;
+    expect(looksLikeNappletCiphertext(base64(nip44MaxSmall))).toBe(true);
+    const nip44Extended = new Uint8Array(70000);
+    nip44Extended[0] = 0x02;
+    nip44Extended[1] = 0xff;
+    expect(looksLikeNappletCiphertext(base64(nip44Extended))).toBe(true);
   });
 
   it("does not flag ordinary text, URLs, or out-of-range base64", () => {
@@ -30,12 +42,12 @@ describe("NIP-5D napplet ciphertext heuristic", () => {
     const short = new Uint8Array(98);
     short[0] = 0x02;
     expect(looksLikeNappletCiphertext(base64(short))).toBe(false);
-    const tooLong = new Uint8Array(65604);
-    tooLong[0] = 0x02;
-    expect(looksLikeNappletCiphertext(base64(tooLong))).toBe(false);
     const wrongVersion = new Uint8Array(99);
     wrongVersion[0] = 0x03;
+    wrongVersion[1] = 0xff;
     expect(looksLikeNappletCiphertext(base64(wrongVersion))).toBe(false);
+    const badPadding = base64((() => { const p = new Uint8Array(99); p[0] = 0x02; p[1] = 0xff; return p; })()).slice(0, -1);
+    expect(looksLikeNappletCiphertext(badPadding)).toBe(false);
   });
 
   it("builds refusal envelopes for relay and outbox writes only", () => {
