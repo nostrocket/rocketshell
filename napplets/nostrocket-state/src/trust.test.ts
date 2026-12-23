@@ -6,9 +6,11 @@ import {
   contactPubkeysFromEvents,
   isTrustedAuthor,
   queryEventsByAuthors,
+  resolveCachedTrustSet,
   resolveTrustSet,
   splitTrustedEvents,
   trustCacheKey,
+  trustSummaryFor,
   type NostrEvent,
   type TrustDeps
 } from "./trust";
@@ -329,5 +331,138 @@ describe("resolveTrustSet", () => {
     expect(trust.anchorSource).toBe("outbox");
     expect(isTrustedAuthor(trust, pubkey(2))).toBe(true);
     warn.mockRestore();
+  });
+});
+
+describe("concurrent and cached trust resolution", () => {
+  const anchorList = (follows: string[]): NostrEvent => followList(NOSTROCKET_AUTHOR, follows);
+
+  it("starts the anchor and viewer follow reads concurrently", async () => {
+    let resolveAnchor!: (value: { events: { event: NostrEvent }[] }) => void;
+    let resolveFollows!: (value: string[]) => void;
+    const anchorResponse = new Promise<{ events: { event: NostrEvent }[] }>((resolve) => { resolveAnchor = resolve; });
+    const followsResponse = new Promise<string[]>((resolve) => { resolveFollows = resolve; });
+    const query = vi.fn(() => anchorResponse);
+    const getFollows = vi.fn(() => followsResponse);
+    const d = deps({ getPublicKey: async () => pubkey(7), query, getFollows, now: () => 20 });
+    let settled = false;
+    const promise = resolveTrustSet(d).then((trust) => { settled = true; return trust; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(getFollows).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    resolveFollows([pubkey(4)]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    resolveAnchor({ events: [{ event: anchorList([pubkey(2)]) }] });
+    const trust = await promise;
+    expect(trust.anchorSource).toBe("outbox");
+    expect(trust.viewerSource).toBe("identity");
+    expect([...trust.trusted].sort()).toEqual([NOSTROCKET_AUTHOR, pubkey(2), pubkey(4), pubkey(7)].sort());
+  });
+
+  it("uses live viewer follows instead of stale viewer cache and refreshes the viewer cache", async () => {
+    const readCache = vi.fn(async () => JSON.stringify({ pubkeys: [pubkey(5)], fetchedAt: 9 }));
+    const writeCache = vi.fn(async () => undefined);
+    const d = deps({
+      getPublicKey: async () => pubkey(7),
+      getFollows: async () => [pubkey(4)],
+      query: async () => ({ events: [{ event: anchorList([pubkey(2)]) }] }),
+      readCache,
+      writeCache,
+      now: () => 30
+    });
+    const trust = await resolveTrustSet(d);
+    expect(trust.viewerFollows).toEqual([pubkey(4)]);
+    expect(trust.viewerSource).toBe("identity");
+    expect(trust.viewerDegraded).toBe(false);
+    expect(isTrustedAuthor(trust, pubkey(5))).toBe(false);
+    expect(readCache).not.toHaveBeenCalled();
+    expect(writeCache).toHaveBeenCalledWith(trustCacheKey(pubkey(7)), JSON.stringify({ pubkeys: [pubkey(4)], fetchedAt: 30 }));
+    expect(writeCache).toHaveBeenCalledWith(trustCacheKey(NOSTROCKET_AUTHOR), JSON.stringify({ pubkeys: [pubkey(2)], fetchedAt: 30 }));
+  });
+
+  it("falls back to cached viewer follows for the same pubkey when identity fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const readCache = vi.fn(async (key: string) => key === trustCacheKey(pubkey(7)) ? JSON.stringify({ pubkeys: [pubkey(5)], fetchedAt: 11 }) : null);
+    const d = deps({
+      getPublicKey: async () => pubkey(7),
+      getFollows: async () => { throw new Error("identity offline"); },
+      query: async () => ({ events: [{ event: anchorList([pubkey(2)]) }] }),
+      readCache
+    });
+    const trust = await resolveTrustSet(d);
+    expect(trust.viewerSource).toBe("cache");
+    expect(trust.viewerDegraded).toBe(true);
+    expect(trust.viewerFollows).toEqual([pubkey(5)]);
+    expect(isTrustedAuthor(trust, pubkey(5))).toBe(true);
+    expect(isTrustedAuthor(trust, pubkey(2))).toBe(true);
+    expect(readCache).toHaveBeenCalledWith(trustCacheKey(pubkey(7)));
+    expect(trustSummaryFor(trust, new Set(), false)).toContain("signed-in follow list offline, cached list in use");
+    warn.mockRestore();
+  });
+
+  it("does not widen a confirmed empty viewer list with stale cache", async () => {
+    const readCache = vi.fn(async () => JSON.stringify({ pubkeys: [pubkey(5)], fetchedAt: 12 }));
+    const d = deps({
+      getPublicKey: async () => pubkey(7),
+      getFollows: async () => [],
+      query: async () => ({ events: [{ event: anchorList([pubkey(2)]) }] }),
+      readCache
+    });
+    const trust = await resolveTrustSet(d);
+    expect(trust.viewerFollows).toEqual([]);
+    expect(trust.viewerSource).toBe("identity");
+    expect(trust.viewerDegraded).toBe(false);
+    expect(isTrustedAuthor(trust, pubkey(5))).toBe(false);
+    expect(readCache).not.toHaveBeenCalled();
+  });
+
+  it("never uses another root's cached list as viewer follows", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const readCache = vi.fn(async (key: string) => key === trustCacheKey(NOSTROCKET_AUTHOR) ? JSON.stringify({ pubkeys: [pubkey(2)], fetchedAt: 8 }) : null);
+    const d = deps({
+      getPublicKey: async () => pubkey(7),
+      getFollows: async () => { throw new Error("identity offline"); },
+      query: async () => { throw new Error("relay offline"); },
+      readCache
+    });
+    const trust = await resolveTrustSet(d);
+    expect(trust.anchorSource).toBe("cache");
+    expect(trust.anchorDegraded).toBe(true);
+    expect(trust.anchorFollows).toEqual([pubkey(2)]);
+    expect(trust.viewerSource).toBe("none");
+    expect(trust.viewerDegraded).toBe(true);
+    expect(trust.viewerFollows).toEqual([]);
+    expect(isTrustedAuthor(trust, pubkey(2))).toBe(true);
+    expect(readCache).toHaveBeenCalledWith(trustCacheKey(NOSTROCKET_AUTHOR));
+    expect(readCache).toHaveBeenCalledWith(trustCacheKey(pubkey(7)));
+    warn.mockRestore();
+  });
+
+  it("returns cached trust inputs immediately with cached degradation", async () => {
+    const readCache = vi.fn(async (key: string) => key === trustCacheKey(NOSTROCKET_AUTHOR)
+      ? JSON.stringify({ pubkeys: [pubkey(2)], fetchedAt: 3 })
+      : key === trustCacheKey(pubkey(7))
+        ? JSON.stringify({ pubkeys: [pubkey(4)], fetchedAt: 4 })
+        : null);
+    const trust = await resolveCachedTrustSet(deps({ getPublicKey: async () => pubkey(7), readCache, now: () => 99 }));
+    expect(trust).toBeDefined();
+    expect(trust!.anchorFollows).toEqual([pubkey(2)]);
+    expect(trust!.viewerFollows).toEqual([pubkey(4)]);
+    expect(trust!.anchorSource).toBe("cache");
+    expect(trust!.viewerSource).toBe("cache");
+    expect(trust!.anchorDegraded).toBe(true);
+    expect(trust!.viewerDegraded).toBe(true);
+    expect(trust!.fetchedAt).toBe(3);
+    const summary = trustSummaryFor(trust, new Set(["31108:" + pubkey(9) + ":SPAM"]), true);
+    expect(summary).toContain("NOSTROCKET follow list offline, cached list in use");
+    expect(summary).toContain("signed-in follow list offline, cached list in use");
+    expect(summary).toContain("at least 1 hidden outside the web of trust");
+  });
+
+  it("returns undefined cached trust when no confirmed list exists", async () => {
+    await expect(resolveCachedTrustSet(deps({ getPublicKey: async () => pubkey(7), readCache: async () => null }))).resolves.toBeUndefined();
   });
 });

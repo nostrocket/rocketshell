@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 
@@ -894,6 +896,42 @@ test("profile leads menu bar and built-in viewers open", async ({ page }) => {
   await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
   await dagViewer.click();
   await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+});
+
+test("nostrocket state renders mocked kind 31108 without waiting for slow NIP-66 discovery", async ({ page }) => {
+  const fixture = JSON.parse(readFileSync(resolve(process.cwd(), "napplets/nostrocket-state/src/fixtures/nostrocket-state.json"), "utf8")) as {
+    id: string;
+    pubkey: string;
+  };
+  await page.routeWebSocket(/^wss:\/\//, (ws) => {
+    ws.onMessage((message) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(typeof message === "string" ? message : message.toString());
+      } catch {
+        return;
+      }
+      if (!Array.isArray(parsed) || parsed[0] !== "REQ") return;
+      const [, subscriptionId, ...filters] = parsed as [string, string, ...Record<string, unknown>[]];
+      const firstFilter = filters[0] ?? {};
+      const kinds = firstFilter.kinds;
+      const kind = Array.isArray(kinds) ? Number(kinds[0]) : undefined;
+      // Hold NIP-66 discovery open: state rendering must not wait for it.
+      if (kind === 30166) return;
+      if (kind === 31108) ws.send(JSON.stringify(["EVENT", subscriptionId, fixture]));
+      ws.send(JSON.stringify(["EOSE", subscriptionId]));
+    });
+  });
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await page.locator("#rockets-viewer-trigger").click();
+  const frame = page.frameLocator('iframe[title="nostrocket-state"]');
+  // NIP-66 never receives EOSE in this test, so rendering proves it is not on the critical path.
+  await expect(frame.locator("article.state-view")).toBeVisible({ timeout: 8000 });
+  await expect(frame.locator("h1")).toHaveText("NOSTROCKET");
+  await expect(frame.locator("#rocket-select option")).toHaveCount(1);
+  await expect(frame.locator("#rocket-select option")).toHaveAttribute("value", `31108:${fixture.pubkey}:NOSTROCKET`);
+  await expect(frame.locator("#picker-summary")).toContainText("1 discovered via kind 31108");
 });
 
 test("menu actions reuse and reveal widgets across workspaces", async ({ page }) => {

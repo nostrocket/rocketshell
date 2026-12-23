@@ -27,4 +27,13 @@ describe("first state subscription", () => {
       vi.useRealTimers();
     }
   });
+  it("closes the subscription when aborted", async () => {
+    const close = vi.fn();
+    const subscribe = () => ({ on: vi.fn(), close });
+    const controller = new AbortController();
+    const promise = firstMatchingState(subscribe, NOSTROCKET_COORDINATE, [], 5000, controller.signal);
+    controller.abort("relays");
+    await expect(promise).rejects.toThrow(/relays/);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });

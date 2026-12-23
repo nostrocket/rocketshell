@@ -58,8 +58,9 @@ export type TrustDeps = {
   getPublicKey: () => Promise<string>;
   getFollows: () => Promise<string[]>;
   query: (filters: Record<string, unknown>[], options: Record<string, unknown>) => Promise<OutboxQueryResult>;
-  readCache?: (root: string) => Promise<string | null | undefined>;
-  writeCache?: (root: string, value: string) => Promise<void>;
+  /** NAP-STORAGE accessors; the key argument is already `trustCacheKey(root)`. */
+  readCache?: (key: string) => Promise<string | null | undefined>;
+  writeCache?: (key: string, value: string) => Promise<void>;
   now?: () => number;
 };
 
@@ -125,6 +126,26 @@ export function trustedAuthors(trust: TrustSet): string[] {
 }
 
 /**
+ * Summarize cached/degraded trust inputs and hidden-rocket accounting for the
+ * picker and state view.
+ */
+export function trustSummaryFor(
+  trust: TrustSet | undefined,
+  hiddenRockets: ReadonlySet<string>,
+  hiddenPartial: boolean
+): string {
+  const notes: string[] = [];
+  if (trust?.anchorSource === "cache") notes.push("NOSTROCKET follow list offline, cached list in use");
+  else if (trust?.anchorDegraded) notes.push("NOSTROCKET follow list unavailable");
+  if (trust?.viewerSource === "cache") notes.push("signed-in follow list offline, cached list in use");
+  else if (trust?.viewerDegraded) notes.push("signed-in follow list unavailable");
+  notes.push(hiddenRockets.size
+    ? `${hiddenPartial ? "at least " : ""}${hiddenRockets.size} hidden outside the web of trust`
+    : "none hidden");
+  return notes.join("; ");
+}
+
+/**
  * Split observed events into the ones a trusted author published and the rocket
  * coordinates hidden because their author is outside both web-of-trust roots.
  */
@@ -182,9 +203,10 @@ export async function queryEventsByAuthors(
   return { events: [...byId.values()], incomplete, error };
 }
 
-type CachedFollows = { pubkeys: string[]; fetchedAt: number };
+export type CachedFollows = { pubkeys: string[]; fetchedAt: number };
 
-async function readCachedFollows(read: TrustDeps["readCache"], root: string): Promise<CachedFollows | undefined> {
+/** Read a root's last confirmed follow list from NAP-STORAGE. */
+export async function readCachedFollows(read: TrustDeps["readCache"], root: string): Promise<CachedFollows | undefined> {
   if (!read) return undefined;
   try {
     const raw = await read(trustCacheKey(root));
@@ -199,7 +221,8 @@ async function readCachedFollows(read: TrustDeps["readCache"], root: string): Pr
   }
 }
 
-async function writeCachedFollows(write: TrustDeps["writeCache"], root: string, pubkeys: readonly string[], fetchedAt: number): Promise<void> {
+/** Store a root's confirmed follow list in NAP-STORAGE. */
+export async function writeCachedFollows(write: TrustDeps["writeCache"], root: string, pubkeys: readonly string[], fetchedAt: number): Promise<void> {
   if (!write) return;
   try {
     await write(trustCacheKey(root), JSON.stringify({ pubkeys, fetchedAt }));
@@ -208,12 +231,106 @@ async function writeCachedFollows(write: TrustDeps["writeCache"], root: string, 
   }
 }
 
+export type ViewerFollowsResolution = {
+  follows: string[];
+  source: TrustSource | "signed-out";
+  degraded: boolean;
+  confirmed: boolean;
+};
+
+/**
+ * Resolve a viewer's follow list through NAP-IDENTITY. A live success (even an
+ * empty list) is authoritative and refreshes the root's cache. Only a failed
+ * live read may fall back to that same root's previously confirmed cache; it
+ * never substitutes another root's list or widens to every author.
+ */
+export async function resolveViewerFollows(deps: TrustDeps, viewer: string, now = deps.now?.() ?? Date.now()): Promise<ViewerFollowsResolution> {
+  const normalized = validPubkeys([viewer])[0] ?? "";
+  if (!normalized) return { follows: [], source: "signed-out", degraded: false, confirmed: false };
+  try {
+    const follows = validPubkeys(await deps.getFollows());
+    if (follows.length) await writeCachedFollows(deps.writeCache, normalized, follows, now);
+    return { follows, source: "identity", degraded: false, confirmed: true };
+  } catch (error) {
+    console.warn("Connected account follow list could not be read", { error });
+    const cached = await readCachedFollows(deps.readCache, normalized);
+    if (cached) return { follows: cached.pubkeys, source: "cache", degraded: true, confirmed: false };
+    return { follows: [], source: "none", degraded: true, confirmed: false };
+  }
+}
+
+type AnchorLive = { pubkeys: string[]; degraded: boolean };
+
+async function queryAnchorLive(deps: TrustDeps, anchor: string): Promise<AnchorLive> {
+  try {
+    const response = await deps.query(
+      [{ kinds: [FOLLOW_KIND], authors: [anchor], limit: 1 }],
+      { authors: [anchor], limit: 1, timeoutMs: QUERY_TIMEOUT_MS }
+    );
+    return {
+      pubkeys: contactPubkeysFromEvents(response.events.map(({ event }) => event), anchor),
+      degraded: Boolean(response.error || response.incomplete)
+    };
+  } catch (error) {
+    console.warn("NOSTROCKET follow list query failed", { error });
+    return { pubkeys: [], degraded: true };
+  }
+}
+
+/**
+ * Resolve cached trust inputs immediately, before any live revalidation: useful
+ * for rendering and discovery while kind 3 queries are still in flight. Returns
+ * undefined when no previously confirmed list exists for either root.
+ */
+export async function resolveCachedTrustSet(deps: TrustDeps): Promise<TrustSet | undefined> {
+  const now = deps.now?.() ?? Date.now();
+  const anchor = NOSTROCKET_AUTHOR;
+  let viewer = "";
+  try {
+    viewer = (await deps.getPublicKey()).trim().toLowerCase();
+  } catch (error) {
+    console.warn("Connected identity could not be read", { error });
+  }
+  if (!HEX_64.test(viewer)) viewer = "";
+
+  const [anchorCache, viewerCache] = await Promise.all([
+    readCachedFollows(deps.readCache, anchor),
+    viewer && viewer !== anchor ? readCachedFollows(deps.readCache, viewer) : Promise.resolve(undefined)
+  ]);
+  const sameRoot = viewer === anchor;
+  const effectiveAnchorCache = anchorCache;
+  const effectiveViewerCache = sameRoot ? anchorCache : viewerCache;
+  if (!effectiveAnchorCache && !effectiveViewerCache) return undefined;
+
+  const anchorFollows = effectiveAnchorCache?.pubkeys ?? [];
+  const viewerFollows = !viewer ? [] : sameRoot ? anchorFollows : effectiveViewerCache?.pubkeys ?? [];
+  const anchorSource: TrustSource = effectiveAnchorCache ? "cache" : "none";
+  const viewerSource: TrustSource | "signed-out" = !viewer
+    ? "signed-out"
+    : sameRoot
+      ? anchorSource
+      : effectiveViewerCache
+        ? "cache"
+        : "none";
+  return buildTrustSet({
+    anchor,
+    viewer,
+    anchorFollows,
+    viewerFollows,
+    anchorSource,
+    viewerSource,
+    anchorDegraded: true,
+    viewerDegraded: Boolean(viewer),
+    fetchedAt: effectiveAnchorCache?.fetchedAt ?? effectiveViewerCache?.fetchedAt ?? now
+  });
+}
+
 /**
  * Resolve both web-of-trust roots. The connected user's list comes from
  * NAP-IDENTITY; the NOSTROCKET author's list from NAP-OUTBOX, or from
- * NAP-IDENTITY when the connected user is that author. A root whose list
- * cannot be confirmed falls back to its cached list, then to the root alone —
- * it never widens to every author.
+ * NAP-IDENTITY when the connected user is that author. Both live list reads run
+ * concurrently. A root whose list cannot be confirmed falls back to its own
+ * cached list, then to the root alone — it never widens to every author.
  */
 export async function resolveTrustSet(deps: TrustDeps): Promise<TrustSet> {
   const anchor = NOSTROCKET_AUTHOR;
@@ -232,70 +349,69 @@ export async function resolveTrustSet(deps: TrustDeps): Promise<TrustSet> {
   let viewerSource: TrustSource | "signed-out" = viewer ? "none" : "signed-out";
   let anchorDegraded = false;
   let viewerDegraded = false;
+  let fetchedAt = now;
 
-  const readAnchorList = async (): Promise<void> => {
-    try {
-      const response = await deps.query(
-        [{ kinds: [FOLLOW_KIND], authors: [anchor], limit: 1 }],
-        { authors: [anchor], limit: 1, timeoutMs: QUERY_TIMEOUT_MS }
-      );
-      const pubkeys = contactPubkeysFromEvents(response.events.map(({ event }) => event), anchor);
-      if (pubkeys.length) {
-        anchorFollows = pubkeys;
-        anchorSource = "outbox";
-      }
-      if (response.error || response.incomplete) anchorDegraded = true;
-    } catch (error) {
-      console.warn("NOSTROCKET follow list query failed", { error });
-      anchorDegraded = true;
-    }
-  };
-
-  let identityFollows: string[] = [];
-  let identityRead = false;
-  if (viewer) {
+  if (viewer === anchor) {
+    let identityFollows: string[] = [];
+    let identityRead = false;
     try {
       identityFollows = validPubkeys(await deps.getFollows());
       identityRead = true;
     } catch (error) {
       console.warn("Connected account follow list could not be read", { error });
-      viewerDegraded = true;
     }
-  }
-
-  if (viewer === anchor) {
     if (identityFollows.length) {
       // One shell-resolved list serves both roots.
       anchorFollows = identityFollows;
       viewerFollows = identityFollows;
       anchorSource = "identity";
       viewerSource = "identity";
+      await writeCachedFollows(deps.writeCache, anchor, identityFollows, now);
     } else {
       // An empty identity result is ambiguous, so the anchor list is confirmed through the outbox.
-      await readAnchorList();
+      const live = await queryAnchorLive(deps, anchor);
+      anchorFollows = live.pubkeys;
+      anchorDegraded = live.degraded;
+      if (anchorFollows.length) {
+        anchorSource = "outbox";
+        await writeCachedFollows(deps.writeCache, anchor, anchorFollows, now);
+      } else {
+        const cached = await readCachedFollows(deps.readCache, anchor);
+        if (cached) {
+          anchorFollows = cached.pubkeys;
+          anchorSource = "cache";
+          fetchedAt = cached.fetchedAt;
+        }
+        anchorDegraded = true;
+      }
       viewerFollows = anchorFollows;
       viewerSource = anchorSource;
-      if (!identityRead) viewerDegraded = true;
+      viewerDegraded = !identityRead || anchorSource !== "outbox";
     }
   } else {
-    if (viewer) {
-      viewerFollows = identityFollows;
-      viewerSource = identityRead ? "identity" : "none";
-    }
-    await readAnchorList();
-  }
+    const anchorLivePromise = queryAnchorLive(deps, anchor);
+    const viewerLivePromise: Promise<ViewerFollowsResolution> = viewer
+      ? resolveViewerFollows(deps, viewer, now)
+      : Promise.resolve({ follows: [], source: "signed-out", degraded: false, confirmed: false });
+    const [anchorLive, viewerLive] = await Promise.all([anchorLivePromise, viewerLivePromise]);
 
-  let fetchedAt = now;
-  if (anchorSource === "none") {
-    const cached = await readCachedFollows(deps.readCache, anchor);
-    if (cached) {
-      anchorFollows = cached.pubkeys;
-      anchorSource = "cache";
-      fetchedAt = cached.fetchedAt;
+    anchorFollows = anchorLive.pubkeys;
+    anchorDegraded = anchorLive.degraded;
+    if (anchorFollows.length) {
+      anchorSource = "outbox";
+      await writeCachedFollows(deps.writeCache, anchor, anchorFollows, now);
+    } else {
+      const cached = await readCachedFollows(deps.readCache, anchor);
+      if (cached) {
+        anchorFollows = cached.pubkeys;
+        anchorSource = "cache";
+        fetchedAt = cached.fetchedAt;
+      }
+      anchorDegraded = true;
     }
-    anchorDegraded = true;
-  } else {
-    await writeCachedFollows(deps.writeCache, anchor, anchorFollows, now);
+    viewerFollows = viewerLive.follows;
+    viewerSource = viewerLive.source;
+    viewerDegraded = viewerLive.degraded;
   }
 
   return buildTrustSet({
