@@ -660,7 +660,7 @@ async function loadProblemGraph(
   }
 }
 
-async function loadProblem(value: string) {
+async function loadProblem(value: string, seed?: RelayEventResult) {
   const status = document.querySelector<HTMLOutputElement>("#setup-status");
   let generation = loadGeneration;
   try {
@@ -672,6 +672,11 @@ async function loadProblem(value: string) {
     resetResults();
     ancestorOwners = [];
     liveMessage = "";
+    if (seed) {
+      const seededAuthors = ingestResults([seed], target.coordinate);
+      const seededProblem = problem as ProblemView | undefined;
+      if (seededProblem) void loadProfiles([...seededAuthors, seededProblem.owner]);
+    }
     let filters = [
       { kinds: [31971], "#d": [target.problemId] },
       { kinds: [COMMENT_KIND], "#A": [target.coordinate] },
@@ -752,9 +757,9 @@ function isNoteOpenPayload(payload: unknown): payload is { target: { type: "even
 async function openProblemRevision(revisionId: string) {
   try {
     const response = await outbox.query({ ids: [revisionId], kinds: [31971], limit: 1 }, { limit: 1, timeoutMs: 8000 });
-    const selected = response.events.find(({ event }) => event.id === revisionId)?.event;
+    const selected = response.events.find(({ event }) => event.id === revisionId);
     if (!selected) throw new Error("Selected problem revision was not found.");
-    await loadProblem(coordinateFromProblemEvent(selected));
+    await loadProblem(coordinateFromProblemEvent(selected.event), selected);
   } catch (error) {
     showSetup(error instanceof Error ? error.message : "Selected problem could not be opened.");
   }
