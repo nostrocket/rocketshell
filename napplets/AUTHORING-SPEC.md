@@ -38,10 +38,11 @@ The host loads napplets using `sandbox="allow-scripts"` without
 verifies the single artifact against its NIP-5D manifest `x` hash before
 injection.
 
-Current Gap 1 host code still uses the window transport. Full NIP-5D port-based
-transport and embedding CSP hardening are tracked separately as Gap 2; napplet
-code must follow the injected `@napplet/sdk` / `window.napplet` domain surface
-and must not depend on transport details.
+The current shell loads napplets with the NIP-5D `napplet.hello` MessagePort
+handoff, port-bound identity, a first-element-in-`head` CSP with
+`connect-src 'none'`, and embedding-document `frame-src 'none'` hardening.
+Napplet code must follow the injected `@napplet/sdk` / `window.napplet` domain
+surface and must not depend on transport details.
 
 Napplet code MUST NOT use:
 
@@ -78,8 +79,8 @@ napplets/<dTag>/
 ```
 
 Built-in packaging expects exactly one self-contained `dist/index.html`.
-`.nip5a-manifest.json` is the upstream compatibility sidecar name; from
-`@napplet/vite-plugin` 0.15.0 it contains current NIP-5D manifest fields
+`.nip5a-manifest.json` is the upstream compatibility sidecar name; the pinned
+`@napplet/vite-plugin` 0.19.0 emits current NIP-5D manifest fields
 (kind `35129`, `d`, single `x`, non-empty plain-text content, `R`/`O`, `z`/`i`).
 It is an unsigned template, not a signed Nostr event, and is never served as
 runtime napplet content. The shell validates it against `sha256(dist/index.html)`
@@ -382,10 +383,12 @@ rg 'window\.nostr|localStorage|sessionStorage|indexedDB|fetch\(|WebSocket|EventS
 ```
 
 The conformance CLI proves build/runtime conformance against its reference
-shell, but local sidecar-only runs do not resolve and validate a signed NIP-5D
-manifest event; manifest structure, single-`x` hashing, and sidecar/package
-agreement are covered by the repository manifest and shell build tests. Do not
-claim the CLI validated a signed manifest event when it was skipped.
+shell, but a direct sidecar-only run does not resolve and validate a signed
+NIP-5D manifest event. In this repository, `pnpm test:conformance` runs
+`scripts/manifest-conformance.mjs`, which verifies sidecar/package/domain
+agreement and runs the official conformance checks with an ephemeral signed
+kind-35129 manifest event; all manifest checks must pass. Do not claim a signed
+manifest event was validated when a local CLI report says it was skipped.
 
 Forbidden-surface scan should return no production-code matches unless current
 NAP specification explicitly documents exception. Verify manifest `R`/`O`
@@ -447,8 +450,9 @@ provenance without fabricated signed events.
 - [ ] Type check, build, conformance, repository unit, and browser tests pass
       (reporting known baseline browser failures separately).
 - [ ] Shell smoke test completed with teardown and missing-domain cases.
-- [ ] Release report records evidence and remaining gaps, including Gap 2
-      port/CSP boundary and conformance manifest-event limitation.
+- [ ] Release report records evidence and remaining gaps, referencing the
+      [conformance register](../docs/CONFORMANCE-REGISTER.md) for open
+      dependency/platform deviations and the documented conformance skip.
 
 ## Sources
 

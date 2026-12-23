@@ -316,10 +316,12 @@ The frame uses restrictive sandboxing:
 <iframe sandbox="allow-scripts"></iframe>
 ```
 
-Omitting `allow-same-origin` gives `srcdoc` an opaque origin. The current Gap 1
-shell keeps the existing window-level message transport and CSP behavior.
-Current NIP-5D port-based transport, port-bound identity, and embedding-document
-CSP hardening are separate Gap 2 work and must not be assumed complete here.
+Omitting `allow-same-origin` gives `srcdoc` an opaque origin. The current shell
+uses the NIP-5D `napplet.hello` MessagePort handoff with port-bound identity, a
+first-element-in-`head` CSP with `connect-src 'none'`, no `window.nostr`, RTC
+constructor removal, and embedding-document `frame-src 'none'` enforcement; see
+[`docs/CONFORMANCE-REGISTER.md`](../docs/CONFORMANCE-REGISTER.md). Napplet code
+must not depend on transport details.
 
 Any prohibited ambient API must be sealed before napplet code executes. Appending
 guards after application scripts is too late because parser execution order may

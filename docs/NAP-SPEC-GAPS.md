@@ -19,6 +19,8 @@ The canonical checked-in deviation, local-convention, formal-model, skipped-chec
 | Installed protocol packages | `@kehto/shell` 0.20.0, `@kehto/runtime` 0.22.0, `@kehto/services` 0.20.0, `@napplet/*` 0.31.1 |
 | Scope | Documentation-only audit. No source files were modified. |
 
+This table is the original audit snapshot. Current dependency versions, open dispositions, formal-model coverage, and trace dispositions are in [CONFORMANCE-REGISTER.md](CONFORMANCE-REGISTER.md) and the resolution summary below.
+
 ### Method
 
 - Every finding names the governing spec text and the implementation evidence.

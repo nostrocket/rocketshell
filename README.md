@@ -48,9 +48,11 @@ scope; both copies must remain aligned.
 - **NAP-STORAGE** (`storage`): persistent key-value storage scoped to the
   runtime-attested Napplet identity.
 - **NAP-RESOURCE** (`resource`): policy-controlled metadata and byte fetching
-  for HTTPS, approved localhost development URLs, and granted package origins.
-  Image, MP4, and WebM responses are content-sniffed; shell media policy caps
-  fetched and uploaded media at 64 MiB.
+  for HTTPS, approved localhost development URLs, granted package origins,
+  `data:`, `blossom:`, and one-hop `nostr:` resources; `htree:`/`hashtree:` is
+  parsed but advertised unavailable because no browser HTS-01 resolver exists
+  (REG-03). Image, MP4, and WebM responses are content-sniffed; shell media
+  policy caps fetched and uploaded media at 64 MiB.
 - **NAP-CONFIG** (`config`): scoped configuration reads, writes, schemas, and
   host-rendered settings editing.
 - **NAP-THEME** (`theme`): current-theme queries and automatic theme-change
@@ -107,10 +109,31 @@ its manifest `x` SHA-256 from signed `server` Blossom hints, verifies the bytes,
 and opens the verified artifact. Runtime identity is derived from verified
 manifest data and verified bytes, never from a caller-supplied identifier.
 
-Gap 1 covers manifest parsing, artifact verification, catalog identity, and
-storage/routing migration. Full NIP-5D runtime identity compliance still
-requires the Gap 2 port handoff and embedding CSP hardening; the current shell
-continues to use the window transport until that work lands.
+Manifest parsing, artifact verification, catalog identity, and runtime identity
+derivation are implemented. Loading uses the NIP-5D `napplet.hello`
+MessagePort handoff with a first-element-in-`head` CSP, `connect-src 'none'`,
+no `allow-same-origin`, no `window.nostr`, and RTC constructor removal; the
+embedding document enforces `frame-src 'none'` before iframe creation. Known
+dependency and platform deviations are tracked in the
+[conformance register](docs/CONFORMANCE-REGISTER.md).
+
+## Conformance
+
+The canonical record of upstream deviations, local-only conventions,
+formal-model dispositions, skipped checks, and MPL-2.0 provenance is
+[docs/CONFORMANCE-REGISTER.md](docs/CONFORMANCE-REGISTER.md);
+[docs/NAP-SPEC-GAPS.md](docs/NAP-SPEC-GAPS.md) remains the historical audit and
+evidence log.
+
+`pnpm test` includes `pnpm test:formal`, which replays copied traces from the
+pinned independent Lean model (commit `0ffc82f`) against the real shell
+host/runtime path without requiring Lean or network access.
+`pnpm test:conformance` runs the manifest-enabled gate in
+`scripts/manifest-conformance.mjs`, including an ephemeral signed NIP-5D
+kind-35129 manifest event. The optional manual/weekly
+`.github/workflows/formal-model.yml` builds and checks the Lean model itself and
+is not part of the PR or Pages gates. The model is an audit oracle, not a
+normative specification; living NIP-5D and NAP texts govern.
 
 ## Built-in Napplets
 
@@ -162,12 +185,13 @@ through server routes; service worker owns them.
 
 Exact versions live in `PLATFORM_COMPATIBILITY`, workspace manifests, and `pnpm-lock.yaml`. CI installs frozen lockfile, compiles import probes, runs unit/browser/conformance suites, and builds both shell and reference Napplet.
 
-The supported contract is profile `platform-nap-v1`: `@napplet/nap` and
-`@napplet/core` 0.31.1, Kehto runtime 0.22.0, and Kehto shell/services 0.20.0.
-Manifest tooling is pinned to `@napplet/vite-plugin` 0.19.0 with isolated
-conformance tooling `@napplet/conformance` 0.32.0 / `@napplet/conformance-cli`
-0.7.8. The conformance CLI validates build/runtime conformance but cannot
-resolve a signed manifest event from a local sidecar alone, so manifest
-structure and hash checks are covered by the manifest package and build
-validation tests. Application guidance lives in
+The supported contract is profile `platform-nap-v1`: `@napplet/nap` 0.45.1 and
+`@napplet/core` 0.46.0, Kehto runtime 0.33.0, and Kehto shell 0.40.0 / services
+0.36.2; application Napplets use `@napplet/sdk` 0.40.0. Manifest tooling is
+pinned to `@napplet/vite-plugin` 0.19.0 with isolated conformance tooling
+`@napplet/conformance` 0.33.0 / `@napplet/conformance-cli` 0.7.8. A direct
+sidecar-only conformance CLI run cannot resolve a signed manifest event; the
+repository `pnpm test:conformance` gate wraps it in
+`scripts/manifest-conformance.mjs` with an ephemeral signed kind-35129 manifest
+event and requires all manifest checks to pass. Application guidance lives in
 [`packages/platform-contract/README.md`](packages/platform-contract/README.md).

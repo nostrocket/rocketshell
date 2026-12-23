@@ -5,7 +5,7 @@ description: Use when writing a napplet (sandboxed Nostr iframe app) - Vite setu
 
 # Building a Napplet
 
-Implements a `design-napplet` spec. A napplet is a single self-contained `/index.html` the shell loads into a `sandbox="allow-scripts"` iframe (no `allow-same-origin`); all host access is proxied over postMessage per NIP-5D. The napplet never holds keys. Protocol truth: NIP-5D (<https://github.com/nostr-protocol/nips/pull/2303>) + NAPs (<https://github.com/napplet/naps>). Never invent wire surface; flag gaps.
+Implements a `design-napplet` spec. A napplet is a single self-contained `/index.html` the shell loads into a `sandbox="allow-scripts"` iframe (no `allow-same-origin`); all host access is proxied over the NIP-5D MessagePort transport (bootstrap `napplet.hello` is the only window-level message). The napplet never holds keys. Protocol truth: NIP-5D (<https://github.com/nostr-protocol/nips/pull/2303>) + NAPs (<https://github.com/napplet/naps>). Never invent wire surface; flag gaps.
 
 ## Sandbox Authority Contract
 
@@ -46,9 +46,12 @@ API even if a spec PR exists. Flag the package/spec gap.
 
 The runtime injects `window.napplet` before napplet scripts run. Napplet code
 does not import `@napplet/shim`; runtimes consume that package when they need the
-first-party installer. Current packages do not expose `window.napplet.shell`,
-`shell.ready()`, or `shell.supports(...)`; do not add a napplet-owned readiness
-handshake, generic capability probe, or synthetic shell namespace. A missing
+first-party installer. When the optional `shell` domain is exposed,
+`shell.supports(domain)` is a synchronous, local presence check that works
+before `shell.init`; `shell.ready()`/`shell.onReady(handler)` deliver a
+descriptive environment snapshot (`capabilities.domains`, `services`). Do not
+add a napplet-owned readiness handshake, generic capability probe, or synthetic
+shell namespace, and never gate other domain calls on readiness. A missing
 optional domain means "feature unavailable for this load"; a missing hard
 requirement belongs to the manifest load gate.
 

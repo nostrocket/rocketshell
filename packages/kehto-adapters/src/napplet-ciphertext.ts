@@ -10,10 +10,11 @@
  * - NIP-04 (https://github.com/nostr-protocol/nips/blob/master/04.md): encrypted
  *   content is `<base64-ciphertext>?iv=<base64-iv>`.
  * - NIP-44 v2 (https://github.com/nostr-protocol/nips/blob/master/44.md):
- *   payload is padded canonical base64 of version byte 0x02 + 32-byte nonce +
+ *   payload is padded base64 of version byte 0x02 + 32-byte nonce +
  *   padded ciphertext + 32-byte MAC. `decode_payload` requires at least 132
  *   base64 chars (99 decoded bytes) and version 0x02; the theoretical maximum
- *   payload is 4,294,967,367 decoded bytes. Version 0x02 is the first decoded
+ *   payload is 4,294,967,367 decoded bytes. Padding-bit canonicality is not
+ *   validated. Version 0x02 is the first decoded
  *   byte, so the base64 text starts with `A` followed by `g`..`v` (the second
  *   character also encodes the nonce's high nibble; `Ag` alone is only nonce
  *   high nibble 0x0).

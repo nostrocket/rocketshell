@@ -55,7 +55,9 @@ local sidecar-only workflow it has no resolved signed manifest event, so it may
 skip manifest-event checks; do not claim a signed manifest event was validated
 when the report says it was skipped. Manifest structure, single-`x` hashing, and
 sidecar/package agreement are covered by repository manifest and shell build
-tests.
+tests. In this repository, `pnpm test:conformance` runs
+`scripts/manifest-conformance.mjs`, which supplies an ephemeral signed kind-35129
+manifest event and requires every manifest check to pass.
 
 For a visual, live report (like `vitest --ui`):
 
