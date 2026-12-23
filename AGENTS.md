@@ -53,6 +53,21 @@ pnpm build
   failure sets after your change and report pre-existing failures instead of
   broadening scope to fix unrelated tests.
 
+## Clean-HEAD push verification
+
+Before pushing, verify the exact committed `HEAD` from a clean checkout or
+temporary detached worktree with no ignored build artifacts and no untracked
+files. Activate the repository-pinned pnpm first (`corepack enable &&
+corepack prepare pnpm@10.34.5 --activate`, matching CI) or invoke `corepack
+pnpm`. Run the CI recipe in CI order with a frozen lockfile (`CI=true pnpm
+install --frozen-lockfile`, then `pnpm check`, `pnpm test`,
+`pnpm test:conformance`, `pnpm test:browser`, `pnpm build`) and any
+package-local test scripts for changed packages. A green run in a working tree
+containing pre-existing `dist/` output or untracked files is not sufficient.
+Push only after the clean-HEAD run passes. After pushing directly to `main`,
+observe the triggered `pages` workflow's `verify` job and do not hand off or
+stack another push until it succeeds.
+
 ## Known browser-test baseline state
 
 The browser suite contains assertions that predate later UI/base-path changes
