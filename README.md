@@ -88,6 +88,44 @@ the corresponding fallback settings.
 Relay and Blossom URLs pass host policy at runtime. Production deployment
 requires secure URLs; localhost development may use plaintext URLs.
 
+## Shell workspace UX
+
+- **Command palette:** open with `⌘K` / `Ctrl+K` or the Spotlight button in
+  the menu bar. It searches open windows, installed apps, recents, and shell
+  actions, and its last row accepts a NIP-5D coordinate.
+- **Apps launcher:** the **Apps** menu lists every installed napplet, grouped
+  for launch, alongside the palette and empty-workspace shortcuts.
+- **Empty workspace:** when no windows are open, the workspace explains how to
+  launch an app or paste a coordinate instead of showing a blank canvas.
+- **Identity:** the profile menu opens the Account tab and shows explicit
+  connected, connecting, failed, and signed-out states; signed-out states offer
+  a connect action instead of dead controls.
+- **Verification and provenance:** opening an app or coordinate shows its
+  verification steps and relay summary, then records provenance (trust level,
+  artifact hash, manifest source) in the window details.
+- **Feedback:** shell actions announce results through a persistent toast and
+  live region; toasts can be dismissed and do not block window input.
+- **Preferences:** the profile menu exposes five tabs: Account, Relays,
+  Blossom, Installed apps, and Shortcuts. Installed apps can be removed and
+  restored; Shortcuts lists the implemented keys below.
+
+### Keyboard shortcuts
+
+| Action | macOS | Other platforms |
+| --- | --- | --- |
+| Open command palette | `⌘K` | `Ctrl+K` |
+| Close panel, palette, or dialog | `Esc` | `Esc` |
+| Focus previous window | `⌘⌥←` | `Ctrl+Alt+Left` |
+| Focus next window | `⌘⌥→` | `Ctrl+Alt+Right` |
+| Show desktop / restore windows | `⌘⌥D` | `Ctrl+Alt+D` |
+| Undo last window close | `⌘⌥Z` | `Ctrl+Alt+Z` |
+
+Shortcuts are handled by the shell chrome; key events inside a focused
+sandboxed napplet iframe do not bubble to the shell. The mini-Exposé screen
+navigation previews hidden workspaces and restores window focus without
+changing visibility or geometry. See the [built-in napplet UX audit](docs/NAPPET-UX-AUDIT.md)
+for the presentation checklist applied to built-in apps.
+
 ## Open a Napplet
 
 Start development mode:
