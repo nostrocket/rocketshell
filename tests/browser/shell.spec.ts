@@ -131,9 +131,13 @@ test("recovers when a legacy workspace worker still holds the v1 package databas
   expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/legacy-v1-worker.js"))).toBe(true);
   expect(await page.evaluate(async () => (await indexedDB.databases()).find((database) => database.name === "napplet-packages")?.version)).toBe(1);
   await page.goto("./");
-  await expect(page.locator("#status")).toBeHidden({ timeout: 20_000 });
+  await page.waitForFunction(() => document.querySelector("#status")?.hidden === true, null, { timeout: 20_000 });
   expect(await page.evaluate(() => new URL(navigator.serviceWorker.controller!.scriptURL).pathname.endsWith("/service-worker.js"))).toBe(true);
-  expect(await page.evaluate(async () => (await indexedDB.databases()).find((database) => database.name === "napplet-packages")?.version)).toBe(2);
+  expect(await page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const request = indexedDB.open("napplet-packages");
+    request.onsuccess = () => { const version = request.result.version; request.result.close(); resolve(version); };
+    request.onerror = () => reject(request.error);
+  }))).toBe(2);
 });
 
 test("replaces persisted stale built-in bytes without clearing browser data", async ({ page }) => {
