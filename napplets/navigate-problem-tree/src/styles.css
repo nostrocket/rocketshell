@@ -38,7 +38,7 @@ button, input { font: inherit; }
 button { color: inherit; }
 input::placeholder { color: var(--muted); }
 ::selection { color: var(--on-blue); background: var(--blue); }
-:focus-visible { outline: 3px solid #ffbf47; outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
 
 .setup { display: grid; grid-template-columns: minmax(180px, .75fr) minmax(280px, 1.25fr); gap: clamp(28px, 7vw, 100px); align-content: center; width: min(1040px, 100%); min-height: 100vh; margin: auto; padding: clamp(28px, 7vw, 96px); background: var(--surface); }
 .setup-mark { position: relative; align-self: stretch; min-height: 230px; border-left: 1px solid var(--line); }
@@ -64,6 +64,8 @@ input::placeholder { color: var(--muted); }
 .tree-pane { overflow: auto; scrollbar-gutter: stable; padding: 28px 22px 42px; border-right: 1px solid var(--line); background: var(--panel); }
 .tree-pane > header, .list-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 34px; }
 .tree-pane h1, .list-pane h2 { margin: 0; color: var(--muted); font-size: .75rem; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+#reload-tree { flex: none; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; padding: 0 12px; color: var(--fg); background: var(--surface); font-size: .74rem; font-weight: 700; cursor: pointer; }
+#reload-tree:hover { border-color: var(--blue); color: var(--blue); }
 #log-root-child { width: 100%; min-height: 42px; margin-top: 14px; border: 0; border-radius: 9px; padding: 0 14px; color: var(--on-blue); background: var(--blue); font-size: .78rem; font-weight: 700; cursor: pointer; }
 #log-root-child:hover:not(:disabled) { background: var(--blue-dark); }
 #log-root-child:active:not(:disabled) { transform: translateY(1px); }
@@ -87,7 +89,7 @@ input::placeholder { color: var(--muted); }
 .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; }
 .list-pane h2 { max-width: 70ch; }
 .list-actions { display: flex; flex: none; gap: 8px; }
-#log-child { flex: none; min-height: 38px; border: 0; border-radius: 9px; padding: 0 14px; color: var(--on-blue); background: var(--blue); font-size: .78rem; font-weight: 700; cursor: pointer; }
+#log-child { flex: none; min-height: 44px; border: 0; border-radius: 9px; padding: 0 14px; color: var(--on-blue); background: var(--blue); font-size: .78rem; font-weight: 700; cursor: pointer; }
 #log-child:hover:not(:disabled) { background: var(--blue-dark); color: var(--on-blue); }
 #log-child:active:not(:disabled) { transform: translateY(1px); }
 #log-child:disabled { border-color: transparent; color: var(--muted); background: var(--line); cursor: not-allowed; }
@@ -96,7 +98,7 @@ input::placeholder { color: var(--muted); }
 #problem-search::placeholder { color: var(--muted); }
 #problem-search::-webkit-search-cancel-button { cursor: pointer; }
 .filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; max-width: 100%; overflow: hidden; border-radius: 12px; padding: 3px; background: var(--filters-bg); }
-.filters button { min-width: 0; min-height: 34px; border: 0; border-radius: 9px; padding: 7px 6px; overflow: hidden; color: var(--filters-fg); background: transparent; font-size: .72rem; font-weight: 650; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.filters button { min-width: 0; min-height: 44px; border: 0; border-radius: 9px; padding: 7px 6px; overflow: hidden; color: var(--filters-fg); background: transparent; font-size: .72rem; font-weight: 650; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .filters button[aria-pressed="true"] { color: var(--fg); background: var(--surface); box-shadow: 0 2px 8px color-mix(in srgb, var(--fg) 18%, transparent); }
 .filters span { color: var(--faint); font-size: .64rem; font-variant-numeric: tabular-nums; }
 .problem-list { margin: 0; padding: 16px 22px 70px; list-style: none; }
@@ -113,7 +115,9 @@ input::placeholder { color: var(--muted); }
 .status-patched { color: var(--patched); background: var(--patched-bg); }
 .status-closed { color: var(--closed); background: var(--closed-bg); }
 .status-draft, .status-rfm, .status-big, .status-children { color: var(--info); background: var(--info-bg); }
-.empty { padding: 54px 8px; color: var(--muted); text-align: center; }
+.empty { display: grid; justify-items: center; gap: 14px; padding: 54px 8px; color: var(--muted); text-align: center; }
+.clear-filters { min-height: 44px; border: 1px solid var(--line); border-radius: 9px; padding: 0 16px; color: var(--fg); background: var(--surface); font-size: .78rem; font-weight: 700; cursor: pointer; }
+.clear-filters:hover { border-color: var(--blue); color: var(--blue); }
 .app-status { position: fixed; right: 20px; bottom: 16px; min-height: 1.3em; max-width: min(450px, calc(100vw - 40px)); color: var(--muted); background: color-mix(in srgb, var(--bg) 94%, transparent); font-size: .75rem; }
 
 @media (min-width: 761px) {
@@ -143,7 +147,7 @@ input::placeholder { color: var(--muted); }
   .list-heading { flex-direction: column; gap: 12px; }
   .list-actions { width: 100%; flex-direction: column; }
   #log-child { width: 100%; min-height: 44px; }
-  .filters button { display: grid; place-content: center; gap: 2px; min-height: 40px; padding: 5px 2px; font-size: .66rem; }
+  .filters button { display: grid; place-content: center; gap: 2px; min-height: 44px; padding: 5px 2px; font-size: .66rem; }
   .filters span { display: block; font-size: .58rem; }
   .problem-list { padding: 8px 10px 60px; }
   .row-main { min-height: 60px; gap: 6px; }

@@ -71,7 +71,7 @@ function backgroundStatus(): string {
   const loading = (Object.keys(loadStates) as LoadTask[]).filter((task) => loadStates[task] === "loading");
   const failed = (Object.keys(loadStates) as LoadTask[]).filter((task) => loadStates[task] === "failed");
   if (loading.length) return `Refreshing ${loading.join(", ")}…`;
-  if (failed.length) return `Some background data unavailable (${failed.join(", ")}). Reopen to retry.`;
+  if (failed.length) return `Some background data unavailable (${failed.join(", ")}). Use Reload to try again.`;
   return "";
 }
 
@@ -162,7 +162,7 @@ function showSetup(message = "") {
 function showLoadingProblem() {
   recordEntrancePending = true;
   resetMedia();
-  app.innerHTML = `<section class="setup loading-state" aria-labelledby="loading-title" aria-live="polite">
+  app.innerHTML = `<section class="setup loading-state" aria-labelledby="loading-title" aria-live="polite" role="status" aria-busy="true">
     <div class="setup-glyph" aria-hidden="true"><span></span><span></span><span></span></div>
     <div><h1 id="loading-title">Loading problem</h1><p>Finding the selected revision and its current discussion…</p></div>
   </section>`;
@@ -247,7 +247,7 @@ function render() {
       : `<strong>Deadline unavailable</strong>`}</div>
   </div>` : "";
   app.innerHTML = `<article class="problem-view">
-    <header class="topbar"><button id="change-problem" type="button">Change problem</button><div class="topbar-actions"><button id="edit-problem" type="button" ${canEdit ? "" : "disabled"} title="${canEdit ? "Edit this problem" : "Only the owner, a current maintainer, or an ancestor owner can edit this problem"}">Edit problem</button><code title="${problem.coordinate}">${shortKey(problem.problemId)}</code></div></header>
+    <header class="topbar"><button id="change-problem" type="button">Change problem</button><div class="topbar-actions"><button id="reload-problem" type="button">Reload</button><button id="edit-problem" type="button" ${canEdit ? "" : "disabled"} title="${canEdit ? "Edit this problem" : "Only the owner, a current maintainer, or an ancestor owner can edit this problem"}">Edit problem</button><code title="${problem.coordinate}">${shortKey(problem.problemId)}</code></div></header>
     <section class="problem-copy" aria-labelledby="problem-title">
       <div class="state-line"><span class="status status-${escapeHtml(displayedStatus)}"><i></i>${escapeHtml(statusLabel(displayedStatus))}</span></div>
       <h1 id="problem-title">${escapeHtml(problem.title)}</h1>
@@ -275,7 +275,7 @@ function render() {
       </li>` : `<li class="comment-entry-row">
         ${authorAvatar(item.result.event.pubkey)}
         <div><header><strong class="${profileNameClass(item.result.event.pubkey)}" title="${escapeHtml(item.result.event.pubkey)}">${escapeHtml(authorName(item.result.event.pubkey))}</strong><time datetime="${new Date(item.result.event.created_at * 1000).toISOString()}" title="${new Date(item.result.event.created_at * 1000).toLocaleString()}">${formatRelativeTime(item.result.event.created_at)}</time></header><div class="markdown-body comment-body">${renderMarkdown(item.result.event.content)}</div></div>
-      </li>`).join("") : `<li class="empty">${loadStates.discussion === "loading" || loadStates.graph === "loading" ? "Loading discussion and edit history…" : loadStates.discussion === "failed" ? "Discussion unavailable. Reopen to retry." : "No discussion or edit history yet."}</li>`}</ol>
+      </li>`).join("") : `<li class="empty">${loadStates.discussion === "loading" || loadStates.graph === "loading" ? "Loading discussion and edit history…" : loadStates.discussion === "failed" ? "Discussion unavailable. Use Reload to try again." : "No discussion or edit history yet."}</li>`}</ol>
       <div class="comment-entry" id="comment-entry">
         <label class="sr-only" for="comment">Leave a comment</label>
         <textarea id="comment" rows="1" maxlength="4000" placeholder="Leave a comment…" ${pubkey && !busy ? "" : "disabled"}></textarea>
@@ -397,6 +397,7 @@ function bind() {
     image.outerHTML = fallbackAvatar(author);
   }, { once: true }));
   document.querySelector("#change-problem")?.addEventListener("click", () => showSetup());
+  document.querySelector("#reload-problem")?.addEventListener("click", () => { if (problem) void loadProblem(problem.coordinate); });
   document.querySelector("#edit-problem")?.addEventListener("click", () => void editProblem());
   document.querySelector("#claim")?.addEventListener("click", () => void publishAction("I am claiming this problem.", "claim"));
   document.querySelector("#request-merits")?.addEventListener("click", () => void requestMerits());
@@ -642,7 +643,7 @@ async function loadProblemGraph(
       if (generation !== loadGeneration || discussionSubscription !== nextSubscription) return;
       discussionSubscription = undefined;
       console.warn("Expanded live problem subscription closed", { coordinate: selected.coordinate, reason });
-      setLiveStatus("Live updates stopped. Reopen problem to reconnect.");
+      setLiveStatus("Live updates stopped. Use Reload to reconnect.");
     });
     const routedResponse = await outbox.query(
       { kinds: [31971], "#d": [selected.problemId], limit: 200 },
@@ -693,7 +694,7 @@ async function loadProblem(value: string) {
         if (discussionSubscription !== subscription) return;
         discussionSubscription = undefined;
         console.warn("Live problem subscription closed", { coordinate: target.coordinate, reason });
-        setLiveStatus("Live updates stopped. Reopen problem to reconnect.");
+        setLiveStatus("Live updates stopped. Use Reload to reconnect.");
       });
       return subscription;
     };
@@ -733,7 +734,7 @@ async function loadProblem(value: string) {
     console.error("Problem load failed", { value, error });
     setLoadState("problem", "failed");
     if (problem) {
-      setLiveStatus("Current problem query failed. Showing locally received data; reopen to retry.");
+      setLiveStatus("Current problem query failed. Showing locally received data; use Reload to try again.");
       return;
     }
     showSetup(error instanceof Error ? error.message : "Problem could not be loaded.");

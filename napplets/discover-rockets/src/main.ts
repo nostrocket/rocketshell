@@ -237,6 +237,14 @@ function bindInteractions(container: HTMLElement): void {
     console.warn("Author avatar could not be decoded; using generated fallback", { author: image.dataset.avatarAuthor });
     image.remove();
   }, { once: true }));
+  container.querySelector<HTMLButtonElement>("#clear-filter")?.addEventListener("click", () => {
+    filterText = "";
+    const input = document.querySelector<HTMLInputElement>("#rocket-filter");
+    if (input) input.value = "";
+    renderForest({ animate: false });
+    input?.focus();
+  });
+  container.querySelector<HTMLButtonElement>("#empty-refresh")?.addEventListener("click", () => void load());
 }
 
 /** Say which web-of-trust lists are in effect and how many rockets they hid. */
@@ -268,7 +276,7 @@ function renderForest(options: { animate?: boolean; highlight?: string } = {}): 
   }
   container.innerHTML = stats.rockets
     ? visible.map((node) => nodeHtml(node, { n: 0 })).join("")
-    : `<p class="empty-forest">${filterText.trim() ? "No rockets match this filter." : "No rockets discovered yet."}</p>`;
+    : `<div class="empty-forest"><p>${filterText.trim() ? "No rockets match this filter." : "No rockets discovered in your web of trust yet. Check your relay connection and try again."}</p>${filterText.trim() ? '<button id="clear-filter" type="button">Clear filter</button>' : '<button id="empty-refresh" type="button">Refresh</button>'}</div>`;
   bindInteractions(container);
   renderTrustNote();
   if (!reducedMotion && (options.animate || options.highlight)) {
@@ -456,7 +464,7 @@ async function load(): Promise<void> {
   hiddenCoordinates = new Set();
   hiddenPartial = false;
   trust = undefined;
-  app.innerHTML = `<section class="boot-state" aria-live="polite"><div class="pulse"></div><p>Reading your web of trust, then querying kind 31108 ignitions…</p></section>`;
+  app.innerHTML = `<section class="boot-state" aria-live="polite" role="status" aria-busy="true"><div class="pulse" aria-hidden="true"></div><p>Reading your web of trust, then querying kind 31108 ignitions…</p></section>`;
   if (!reducedMotion) gsap.fromTo(".pulse", { scaleX: .2, opacity: .35 }, { scaleX: 1, opacity: 1, duration: .8, repeat: -1, yoyo: true, ease: "sine.inOut", transformOrigin: "0 50%" });
   try {
     const resolved = await resolveTrustSet({

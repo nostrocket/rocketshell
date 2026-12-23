@@ -318,6 +318,34 @@ status/error announcements, reduced motion, narrow iframe sizes, and long or
 localized text. Motion in this repository MUST use GSAP when technically
 possible and respect reduced-motion preference.
 
+### UX acceptance checklist
+
+Every napplet UI MUST meet these presentation checks before release:
+
+- **Loading states:** show a skeleton or stable, styled loading state
+  (`aria-busy` / `role="status"`) instead of raw, unstyled status text. Avoid
+  flashing a loader when data is already available locally.
+- **Empty and error states:** state the empty condition explicitly and give
+  every empty or error state a next action (retry, clear filter, create, change
+  target). Never leave the user at a dead end.
+- **No dead-end inputs:** every enabled control has a reachable outcome; after
+  success or failure, offer the next step (edit again, start another, retry).
+- **Keyboard and focus:** every control is keyboard reachable in a sensible
+  order, keyboard interactions have visible focus, and menus or dialogs return
+  focus when closed.
+- **Shareable state:** where the app has navigable state, expose it through the
+  current NAP-INTENT/archetype payload, root coordinate input, or another
+  platform-supported deep-link mechanism instead of local-only state. Do not
+  invent URL or protocol conventions inside the sandbox.
+- **Touch targets:** interactive controls have a target of at least 40x40 CSS
+  pixels, with 44px preferred for primary actions and icon buttons.
+- **Theme tokens:** style surfaces, text, borders, controls, and focus rings
+  with NAP-THEME tokens plus readable fallbacks, and verify light, dark, and
+  system themes.
+
+Record the checklist result for each changed built-in (manual pass plus any
+focused tests) in the change verification notes.
+
 ## 14. Archetypes, intents, and INC
 
 Convention identity is exact and queryless:
@@ -450,6 +478,8 @@ provenance without fabricated signed events.
 - [ ] Type check, build, conformance, repository unit, and browser tests pass
       (reporting known baseline browser failures separately).
 - [ ] Shell smoke test completed with teardown and missing-domain cases.
+- [ ] UX acceptance checklist in section 13 verified, including loading,
+      empty/error actions, keyboard/focus, touch targets, and theme tokens.
 - [ ] Release report records evidence and remaining gaps, referencing the
       [conformance register](../docs/CONFORMANCE-REGISTER.md) for open
       dependency/platform deviations and the documented conformance skip.

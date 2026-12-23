@@ -50,7 +50,7 @@ app.innerHTML = `<main class="workspace">
   <header class="masthead"><div><span class="eyebrow">Sovereign Economic Community</span><h1>Request merits</h1><p>Make completed work legible. Shell signs request with your active Nostr identity.</p></div><span class="kind">kind 1409</span></header>
   <section id="editor" class="editor" aria-labelledby="request-title">
     <div class="fields"><h2 id="request-title">Work claim</h2>
-      <div class="rocket-field"><span class="field-label">Rocket</span><input id="rocket" type="hidden" value="${NOSTROCKET_COORDINATE}"><button id="rocket-trigger" class="rocket-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="rocket-list"></button><div id="rocket-menu" class="rocket-menu" hidden><div id="rocket-list" role="listbox" aria-label="Rocket coordinate"></div><output id="rocket-status" aria-live="polite">Loading available Rockets…</output></div></div>
+      <div class="rocket-field"><span class="field-label">Rocket</span><input id="rocket" type="hidden" value="${NOSTROCKET_COORDINATE}"><button id="rocket-trigger" class="rocket-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="rocket-list" aria-busy="true"></button><div id="rocket-menu" class="rocket-menu" hidden aria-busy="true"><div id="rocket-list" role="listbox" aria-label="Rocket coordinate"></div><output id="rocket-status" aria-live="polite">Loading available Rockets…</output><button id="rocket-retry" class="rocket-retry" type="button" hidden>Try again</button></div></div>
       <label>Problem or work addressed<textarea id="problem" rows="5" placeholder="Describe what you solved and why it mattered."></textarea></label>
       <fieldset><legend>Solution evidence</legend><div class="type-switch" aria-label="Solution evidence type"><button type="button" data-solution-type="url" aria-pressed="true">URL</button><button type="button" data-solution-type="text" aria-pressed="false">Text</button></div><textarea id="solution" rows="3" placeholder="https://example.com/pull/123"></textarea><small>Optional proof. Choose URL or plain-text description.</small></fieldset>
       <div class="amounts"><label>Work value in sats<input id="sats" inputmode="numeric" autocomplete="off" placeholder="33075" aria-describedby="sats-help" required><small id="sats-help">Merits requested are set 1:1 from this value.</small></label></div>
@@ -58,7 +58,15 @@ app.innerHTML = `<main class="workspace">
     </div>
     <aside class="guide" aria-label="Request structure"><span class="eyebrow">Event structure</span><ol><li><b>01</b><span>State problem</span></li><li><b>02</b><span>Show evidence</span></li><li><b>03</b><span>Name Rocket</span></li><li><b>04</b><span>Value work</span></li></ol><p>Requester pubkey and signature come from shell, never this napplet.</p></aside>
   </section>
-  <section id="review" class="review" hidden aria-labelledby="review-title"><span class="eyebrow">Final check</span><h2 id="review-title">Publish merit request?</h2><p>Public event will identify your active signer as requester.</p><pre id="preview"></pre><div id="review-error" role="alert"></div><div class="review-actions"><button id="back" type="button">Back to edit</button><button id="publish" type="button">Publish request</button></div></section>
+  <section id="review" class="review" hidden aria-labelledby="review-title">
+    <div id="review-form">
+      <span class="eyebrow">Final check</span><h2 id="review-title">Publish merit request?</h2><p>Public event will identify your active signer as requester.</p><pre id="preview"></pre><div id="review-error" role="alert"></div><div class="review-actions"><button id="back" type="button">Back to edit</button><button id="publish" type="button">Publish request</button></div>
+    </div>
+    <div id="review-success" hidden>
+      <span class="eyebrow">Request published</span><h2 id="review-success-title">Work claim submitted.</h2><p id="success-message"></p><code id="success-event" class="event-id"></code>
+      <div class="review-actions"><button id="request-another" type="button">Request another</button></div>
+    </div>
+  </section>
 </main>`;
 
 const input = (id: string) => document.querySelector<HTMLInputElement>(`#${id}`)!;
@@ -71,6 +79,10 @@ const rocketTrigger = document.querySelector<HTMLButtonElement>("#rocket-trigger
 const rocketMenu = document.querySelector<HTMLElement>("#rocket-menu")!;
 const rocketList = document.querySelector<HTMLElement>("#rocket-list")!;
 const rocketStatus = document.querySelector<HTMLOutputElement>("#rocket-status")!;
+const rocketRetry = document.querySelector<HTMLButtonElement>("#rocket-retry")!;
+const reviewSection = document.querySelector<HTMLElement>("#review")!;
+const reviewForm = document.querySelector<HTMLElement>("#review-form")!;
+const reviewSuccess = document.querySelector<HTMLElement>("#review-success")!;
 let solutionType: SolutionType = "url";
 let intentSubscription: Subscription | undefined;
 
@@ -184,6 +196,9 @@ async function loadRocketAvatars(authors: string[]): Promise<void> {
 async function loadRockets(): Promise<void> {
   const load = ++rocketLoad;
   rocketStatus.textContent = "Loading available Rockets…";
+  rocketMenu.setAttribute("aria-busy", "true");
+  rocketTrigger.setAttribute("aria-busy", "true");
+  rocketRetry.hidden = true;
   try {
     const resolved = await resolveTrustSet(trustDeps);
     if (load !== rocketLoad) return;
@@ -200,6 +215,8 @@ async function loadRockets(): Promise<void> {
     hiddenRockets = new Set([...censusSplit.hidden, ...trustedSplit.hidden]);
     hiddenPartial = Boolean(census.incomplete || census.error || census.events.length >= 500 || trustedResponse.incomplete || trustedResponse.error);
     renderRocketSelector();
+    rocketMenu.setAttribute("aria-busy", "false");
+    rocketTrigger.setAttribute("aria-busy", "false");
     rocketStatus.textContent = `${rockets.length} Rocket${rockets.length === 1 ? "" : "s"} available. ${trustSummary()}.`;
     const authors = [...new Set(rockets.map(({ author }) => author))];
     try {
@@ -214,12 +231,17 @@ async function loadRockets(): Promise<void> {
     }
   } catch (error) {
     console.error("Rocket event query failed; keeping confirmed NOSTROCKET default", { defaultCoordinate: NOSTROCKET_COORDINATE, error });
+    rocketMenu.setAttribute("aria-busy", "false");
+    rocketTrigger.setAttribute("aria-busy", "false");
     rocketStatus.textContent = "Other Rockets unavailable. NOSTROCKET remains selected.";
+    rocketRetry.hidden = false;
   }
 }
 function showStatus(message: string, error = false): void { status.textContent = message; status.dataset.error = String(error); }
 function showEditor(): void {
   review.hidden = true; editor.hidden = false; pending = undefined;
+  reviewSuccess.hidden = true; reviewForm.hidden = false;
+  reviewSection.setAttribute("aria-labelledby", "review-title");
   if (!reducedMotion) gsap.fromTo(editor, { x: -12, opacity: 0 }, { x: 0, opacity: 1, duration: .3, ease: "power2.out" });
 }
 function showReview(): void {
@@ -229,6 +251,8 @@ function showReview(): void {
   pending = buildMeritRequest(draft, Math.floor(Date.now() / 1000));
   document.querySelector<HTMLElement>("#preview")!.textContent = JSON.stringify(pending, null, 2);
   document.querySelector<HTMLElement>("#review-error")!.textContent = "";
+  reviewForm.hidden = false; reviewSuccess.hidden = true;
+  reviewSection.setAttribute("aria-labelledby", "review-title");
   editor.hidden = true; review.hidden = false; publishButton.focus();
   if (!reducedMotion) gsap.fromTo(review, { x: 12, opacity: 0 }, { x: 0, opacity: 1, duration: .32, ease: "power2.out" });
 }
@@ -237,8 +261,15 @@ async function publish(): Promise<void> {
   publishButton.disabled = true; publishButton.textContent = "Publishing…";
   try {
     const result = await publishMeritRequest(outbox.publish as Parameters<typeof publishMeritRequest>[0], pending);
-    review.innerHTML = `<span class="eyebrow">Request published</span><h2>Work claim submitted.</h2><p>Shell signed as <code>${result.pubkey ?? "active requester"}</code>.</p><code class="event-id">${result.id}</code>`;
-    if (!reducedMotion) gsap.fromTo("#review > *", { y: 10, opacity: 0 }, { y: 0, opacity: 1, duration: .35, stagger: .06, ease: "power3.out" });
+    document.querySelector<HTMLElement>("#success-message")!.textContent = `Shell signed as ${result.pubkey ?? "active requester"}.`;
+    document.querySelector<HTMLElement>("#success-event")!.textContent = result.id;
+    publishButton.disabled = false;
+    publishButton.textContent = "Publish request";
+    reviewForm.hidden = true;
+    reviewSuccess.hidden = false;
+    reviewSection.setAttribute("aria-labelledby", "review-success-title");
+    document.querySelector<HTMLButtonElement>("#request-another")?.focus();
+    if (!reducedMotion) gsap.fromTo("#review-success > *", { y: 10, opacity: 0 }, { y: 0, opacity: 1, duration: .35, stagger: .06, ease: "power3.out" });
   } catch (error) {
     console.error("Merit request publication failed", { rocket: readDraft().rocket, error });
     publishButton.disabled = false; publishButton.textContent = "Publish request";
@@ -253,6 +284,15 @@ document.querySelectorAll<HTMLButtonElement>("[data-solution-type]").forEach((bu
 }));
 document.querySelector<HTMLButtonElement>("#review-button")!.addEventListener("click", showReview);
 document.querySelector<HTMLButtonElement>("#back")!.addEventListener("click", showEditor);
+document.querySelector<HTMLButtonElement>("#request-another")!.addEventListener("click", () => {
+  textarea("problem").value = "";
+  textarea("solution").value = "";
+  input("sats").value = "";
+  showEditor();
+  showStatus("Draft remains local until review.");
+  textarea("problem").focus();
+});
+rocketRetry.addEventListener("click", () => void loadRockets());
 publishButton.addEventListener("click", () => void publish());
 editor.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); showReview(); } });
 rocketTrigger.addEventListener("click", openRocketMenu);

@@ -15,7 +15,7 @@
 * { box-sizing: border-box; }
 html, body, #app { min-width: 280px; min-height: 100%; margin: 0; background: var(--background); color: var(--text); }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 3px solid #ffbf47; outline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 
 .boot-state, .error-state {
   display: grid;
@@ -91,6 +91,7 @@ details summary::-webkit-details-marker { display: none; }
 .pending-problem { overflow: hidden; color: var(--muted); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .empty-pending, .pending-error { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 24px 4px; }
 .pending-error { color: var(--error); }
+.pending-error button { margin-left: 10px; }
 
 .provenance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: 54px; background: var(--line); border: 1px solid var(--line); }
 .provenance > div { display: grid; gap: 8px; min-width: 0; padding: 18px; background: var(--surface); }

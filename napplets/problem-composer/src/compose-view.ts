@@ -22,9 +22,10 @@ const COMPOSE_MARKUP = `
       <div><p class="eyebrow">Problem record · NIP-1971</p><h1>Log new problem</h1></div>
       <span class="mode" id="mode">Root</span>
     </header>
-    <section class="parent-card" id="parent-card" hidden aria-live="polite">
+    <section class="parent-card" id="parent-card" hidden aria-live="polite" aria-busy="false">
       <div><span class="micro">Child of</span><strong id="parent-title">Loading parent…</strong></div>
       <code id="parent-id"></code>
+      <button id="retry-parent" class="parent-retry" type="button" hidden>Try again</button>
     </section>
     <div id="problem-editor">
       <div class="field">
@@ -77,6 +78,7 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
   const parentCard = root.querySelector<HTMLElement>("#parent-card")!;
   const parentTitle = root.querySelector<HTMLElement>("#parent-title")!;
   const parentIdLabel = root.querySelector<HTMLElement>("#parent-id")!;
+  const retryParent = root.querySelector<HTMLButtonElement>("#retry-parent")!;
   const mode = root.querySelector<HTMLElement>("#mode")!;
   const advanced = root.querySelector<HTMLDetailsElement>("#advanced")!;
   const attachmentInput = root.querySelector<HTMLInputElement>("#attachment")!;
@@ -158,6 +160,8 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
     parent = undefined;
     mode.textContent = "Child";
     parentCard.hidden = false;
+    parentCard.setAttribute("aria-busy", "true");
+    retryParent.hidden = true;
     parentTitle.textContent = "Resolving parent…";
     parentIdLabel.textContent = problemIdValue;
     publishButton.disabled = true;
@@ -177,7 +181,9 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
         if (parentSubscription !== subscription) return;
         parentSubscription = undefined;
         console.warn("Live parent problem subscription closed", { problemId: problemIdValue, reason });
-        setStatus("Live parent updates stopped. Reopen composer to reconnect.", "error");
+        parentCard.setAttribute("aria-busy", "false");
+        retryParent.hidden = false;
+        setStatus("Live parent updates stopped. Try again to reconnect.", "error");
       });
       const response = await outbox.query({ kinds: [31971], "#d": [problemIdValue], limit: 200 }, { limit: 200, timeoutMs: 8000 });
       if (generation !== parentLoadGeneration) return;
@@ -199,7 +205,9 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
         if (parentSubscription !== graphSubscription) return;
         parentSubscription = undefined;
         console.warn("Live parent DAG subscription closed", { problemId: problemIdValue, graphRoot, reason });
-        setStatus("Live parent ancestry updates stopped. Reopen composer to reconnect.", "error");
+        parentCard.setAttribute("aria-busy", "false");
+        retryParent.hidden = false;
+        setStatus("Live parent ancestry updates stopped. Try again to reconnect.", "error");
       });
       subscription.close();
       parentEvents = Array.from(new Map([...initialEvents, ...graphResponse.events, ...buffered].map((result) => [result.event.id, result])).values());
@@ -209,6 +217,8 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
       parentIdLabel.textContent = parent.problemId;
       statusSelect.value = parent.defaultChildStatus;
       childRequestPending = false;
+      parentCard.setAttribute("aria-busy", "false");
+      retryParent.hidden = true;
       syncPublishAvailability();
       setStatus("Parent resolved. Ready to publish child.");
     } catch (error) {
@@ -216,7 +226,9 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
       console.error("Parent problem load failed", { problemId: problemIdValue, error });
       stopParentSubscription();
       childRequestPending = false;
+      parentCard.setAttribute("aria-busy", "false");
       parentTitle.textContent = "Parent unavailable";
+      retryParent.hidden = false;
       setStatus(error instanceof Error ? error.message : "Parent lookup failed.", "error");
     }
   }
@@ -331,6 +343,10 @@ export function mountComposeView(root: HTMLElement, ctx: AppContext, parentId?: 
       event.preventDefault();
       void publishProblem();
     }
+  });
+
+  retryParent.addEventListener("click", () => {
+    if (parentId) void loadParent(parentId);
   });
 
   const unsubscribeIdentity = ctx.onIdentityChanged(applyIdentity);

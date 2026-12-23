@@ -48,6 +48,8 @@ button:disabled { cursor: not-allowed; }
 .mode-compose .parent-card div { display: flex; gap: 9px; align-items: baseline; }
 .mode-compose .parent-card strong { font-size: .98rem; }
 .mode-compose .parent-card code { display: block; max-width: 100%; margin-top: 7px; overflow: hidden; color: color-mix(in srgb, var(--c-signal) 72%, var(--c-ink)); font-size: .7rem; text-overflow: ellipsis; }
+.mode-compose .parent-card .parent-retry { margin-top: 12px; min-height: 44px; border: 1px solid var(--c-ink); padding: 0 14px; color: var(--c-ink); background: transparent; font-weight: 720; cursor: pointer; }
+.mode-compose .parent-card .parent-retry:hover { color: var(--c-paper); background: var(--c-ink); }
 .mode-compose #problem-editor { padding-top: 30px; }
 .mode-compose .field { margin-bottom: 25px; }
 .mode-compose label, .mode-compose legend, .mode-compose .field-label { display: block; margin-bottom: 8px; font-size: .76rem; font-weight: 760; letter-spacing: .055em; text-transform: uppercase; }
@@ -61,7 +63,7 @@ button:disabled { cursor: not-allowed; }
 .mode-compose .hint output { margin-inline-end: .25em; }
 .mode-compose .field .hint:first-of-type { justify-content: flex-start; }
 .mode-compose .attachment-field { display: flex; align-items: center; min-width: 0; gap: 14px; margin: -8px 0 25px; }
-.mode-compose .attachment-field button { flex: none; min-height: 42px; border: 1px solid var(--c-ink); padding: 0 14px; color: var(--c-ink); background: transparent; font-weight: 720; cursor: pointer; }
+.mode-compose .attachment-field button { flex: none; min-height: 44px; border: 1px solid var(--c-ink); padding: 0 14px; color: var(--c-ink); background: transparent; font-weight: 720; cursor: pointer; }
 .mode-compose .attachment-field button:hover:not(:disabled) { color: var(--c-paper); background: var(--c-ink); }
 .mode-compose .attachment-field button:focus-visible { outline: 3px solid var(--c-signal); outline-offset: 3px; }
 .mode-compose .attachment-field button:disabled { cursor: not-allowed; opacity: .42; }
@@ -118,6 +120,8 @@ button:disabled { cursor: not-allowed; }
 .mode-revise .waiting { min-height: 100vh; display: grid; place-content: center; grid-template-columns: minmax(80px, 130px) minmax(0, 520px); gap: clamp(24px, 6vw, 70px); padding: clamp(24px, 8vw, 90px); }
 .mode-revise .waiting h1 { max-width: 12ch; margin: 0 0 .65rem; font-size: clamp(2.7rem, 8vw, 5.8rem); line-height: .94; letter-spacing: -.04em; }
 .mode-revise .waiting p:not(.eyebrow) { color: var(--muted); line-height: 1.6; }
+.mode-revise .waiting button { margin-top: 18px; min-height: 48px; border: 0; border-radius: 10px; padding: 0 20px; color: var(--bg); background: var(--accent); font-weight: 750; cursor: pointer; }
+.mode-revise .waiting button:hover { background: var(--accent-hover); }
 .mode-revise .mark { display: grid; align-content: center; gap: 9px; }
 .mode-revise .mark span { display: block; height: 5px; background: var(--line); transform-origin: left; }
 .mode-revise .mark span:nth-child(1) { width: 72%; }
@@ -126,6 +130,9 @@ button:disabled { cursor: not-allowed; }
 .mode-revise .editor-shell { width: 100%; min-height: 100vh; margin: auto; padding: 0 clamp(20px, 4vw, 64px) 42px; }
 .mode-revise .masthead { display: flex; justify-content: space-between; align-items: center; min-height: 72px; border-bottom: 1px solid var(--line); }
 .mode-revise .masthead strong { font-size: .9rem; }
+.mode-revise .masthead-actions { display: flex; align-items: center; gap: 10px; }
+.mode-revise .masthead-button { min-height: 44px; border: 1px solid var(--line); border-radius: 999px; padding: 0 14px; color: var(--fg); background: var(--bg); font-size: .78rem; font-weight: 720; cursor: pointer; }
+.mode-revise .masthead-button:hover { border-color: var(--accent); color: var(--accent); }
 .mode-revise .masthead code { display: block; margin-top: 7px; color: var(--muted); }
 .mode-revise .authority { border-radius: 99px; padding: 7px 12px; font-size: .76rem; font-weight: 700; }
 .mode-revise .authority.allowed { color: color-mix(in srgb, #2e9e5b 68%, var(--fg)); background: color-mix(in srgb, #2e9e5b 14%, var(--bg)); }
@@ -145,7 +152,7 @@ button:disabled { cursor: not-allowed; }
 .mode-revise .field input { font-size: 1.08rem; font-weight: 650; line-height: 1.25; }
 .mode-revise .field textarea { min-height: 220px; resize: vertical; line-height: 1.6; }
 .mode-revise .attachment-field { display: flex; align-items: center; gap: 14px; margin: -8px 0 26px; }
-.mode-revise .attachment-field button { flex: none; min-height: 42px; border: 1px solid var(--accent); border-radius: 10px; padding: 0 15px; color: var(--accent); background: transparent; font-weight: 720; cursor: pointer; }
+.mode-revise .attachment-field button { flex: none; min-height: 44px; border: 1px solid var(--accent); border-radius: 10px; padding: 0 15px; color: var(--accent); background: transparent; font-weight: 720; cursor: pointer; }
 .mode-revise .attachment-field button:hover:not(:disabled) { color: var(--bg); background: var(--accent); }
 .mode-revise .attachment-field button:disabled { cursor: not-allowed; opacity: .46; }
 .mode-revise .attachment-field span { color: var(--muted); font-size: .78rem; line-height: 1.4; }
@@ -160,7 +167,7 @@ button:disabled { cursor: not-allowed; }
 .mode-revise .parent-row > span { min-width: 0; flex: 1; display: grid; gap: 3px; }
 .mode-revise .parent-row strong { overflow: hidden; color: var(--fg); font-size: .9rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
 .mode-revise .parent-row code { color: var(--muted); }
-.mode-revise .parent-row button, .mode-revise .parent-add button { min-height: 38px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); padding: 0 13px; font-size: .78rem; font-weight: 720; cursor: pointer; }
+.mode-revise .parent-row button, .mode-revise .parent-add button { min-height: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); padding: 0 13px; font-size: .78rem; font-weight: 720; cursor: pointer; }
 .mode-revise .parent-row button:hover:not(:disabled) { border-color: var(--error); color: var(--error); }
 .mode-revise .parent-add { display: grid; gap: 8px; margin-top: 16px; }
 .mode-revise .parent-add > label { font-size: .76rem; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }

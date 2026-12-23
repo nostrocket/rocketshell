@@ -117,12 +117,13 @@ function renderState(event: NostrEvent, relays: string[], animate = true): void 
       </section>
     </div>
     <section class="pending" aria-labelledby="pending-title"><header><div><h2 id="pending-title">Pending merit requests</h2><p>Requests not yet represented by a merit lot in this state.</p></div><strong>${pendingRequests.length}</strong></header>
-      ${pendingError ? `<p class="pending-error" role="status">${escapeHtml(pendingError)}</p>` : pendingRequests.length ? `<ol>${pendingRequests.map((request) => `<li><span class="identity">${holderAvatar(request.requester)}<span class="owner"><strong>${escapeHtml(holderName(request.requester))}</strong><small title="${request.requester}">${short(request.requester)} · ${new Date(request.createdAt * 1000).toLocaleDateString()}</small></span></span><span class="pending-problem">${escapeHtml(request.problem)}</span><span class="share"><strong>${number.format(request.merits)}</strong><small>requested merit</small></span></li>`).join("")}</ol>` : `<p class="empty-pending">No pending merit requests found for this rocket.</p>`}
+      ${pendingError ? `<p class="pending-error" role="status">${escapeHtml(pendingError)} <button id="retry-pending" type="button">Try again</button></p>` : pendingRequests.length ? `<ol>${pendingRequests.map((request) => `<li><span class="identity">${holderAvatar(request.requester)}<span class="owner"><strong>${escapeHtml(holderName(request.requester))}</strong><small title="${request.requester}">${short(request.requester)} · ${new Date(request.createdAt * 1000).toLocaleDateString()}</small></span></span><span class="pending-problem">${escapeHtml(request.problem)}</span><span class="share"><strong>${number.format(request.merits)}</strong><small>requested merit</small></span></li>`).join("")}</ol>` : `<p class="empty-pending">No pending merit requests found for this rocket.</p>`}
     </section>
     <footer class="provenance"><div><span>State event</span><code title="${event.id}">${short(event.id)}</code></div><div><span>Published</span><time datetime="${new Date(event.created_at * 1000).toISOString()}">${new Date(event.created_at * 1000).toLocaleString()}</time></div><div><span>Ruleset</span><code>${escapeHtml(firstTag(event, "ruleset") ?? "unknown")}</code></div><div><span>Bitcoin height</span><code>${escapeHtml(bitcoin[0] ?? "unknown")}</code></div><div class="relay-line"><span>First response search</span><code>${escapeHtml(relays.length ? relays.join(" · ") : "author outbox routing")}</code></div></footer>
     <output id="status" aria-live="polite"></output>
   </article>`;
   document.querySelector<HTMLButtonElement>("#refresh")?.addEventListener("click", () => void load());
+  document.querySelector<HTMLButtonElement>("#retry-pending")?.addEventListener("click", () => void activateRocket(selectedCoordinate, currentRelays));
   document.querySelector<HTMLSelectElement>("#rocket-select")?.addEventListener("change", (event) => {
     const coordinate = (event.currentTarget as HTMLSelectElement).value;
     void activateRocket(coordinate, relays);
@@ -225,7 +226,7 @@ async function load(): Promise<void> {
   profiles = new Map();
   pendingRequests = [];
   pendingError = undefined;
-  app.innerHTML = `<section class="boot-state" aria-live="polite"><div class="pulse"></div><p>Finding healthy relays, then reading first state…</p></section>`;
+  app.innerHTML = `<section class="boot-state" aria-live="polite" role="status" aria-busy="true"><div class="pulse" aria-hidden="true"></div><p>Finding healthy relays, then reading first state…</p></section>`;
   try {
     const discovery = await outbox.query([{ kinds: [30166], limit: 500 }], { limit: 500, timeoutMs: 4500 });
     const relays = selectNip66Relays(discovery.events.map((result: RelayEventResult) => result.event as NostrEvent)).map(({ url }) => url);

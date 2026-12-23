@@ -48,7 +48,7 @@ const escapeHtml = (value: string) => value.replace(/[&<>"]/g, (character) => ({
 function showSetup(message = "") {
   stopProblemSubscription();
   app.innerHTML = `
-    <section class="setup" aria-labelledby="setup-title">
+    <section class="setup" aria-labelledby="setup-title" aria-busy="false">
       <div class="setup-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       <div class="setup-copy">
         <h1 id="setup-title">Choose problem root</h1>
@@ -75,7 +75,7 @@ function showSetup(message = "") {
     event.preventDefault();
     loadRoot();
   });
-  gsap.fromTo(".setup > *", { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: .45, stagger: .07, ease: "expo.out" });
+  if (!reducedMotion.matches) gsap.fromTo(".setup > *", { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: .45, stagger: .07, ease: "expo.out" });
 }
 
 function stopProblemSubscription() {
@@ -143,10 +143,13 @@ function renderList(animateRows = true) {
   filters.innerHTML = filterCounts(actionable).map(([value, label, count]) => `
     <button data-filter="${value}" aria-pressed="${activeFilter === value}">${label} <span>${count}</span></button>`).join("");
   const emptyMessage = !actionable.length
-    ? "No leaf problems below this problem."
+    ? "No leaf problems below this problem. Select another problem in the tree or log a child problem."
     : normalizedTextFilter
       ? "No leaf problems match this search and status filter."
       : "No actionable problems match this status filter.";
+  const emptyAction = actionable.length && (normalizedTextFilter || activeFilter !== "all")
+    ? '<button class="clear-filters" id="clear-filters" type="button">Clear filters</button>'
+    : "";
   list.innerHTML = visible.length ? visible.map((node) => `
     <li class="problem-row${node.coordinate === selected ? " selected" : ""}">
       <button class="row-main" data-select="${node.coordinate}">
@@ -154,7 +157,7 @@ function renderList(animateRows = true) {
         ${node.forkCount ? `<span class="fork">${node.forkCount + 1} heads</span>` : ""}
         <span class="status status-${node.status}">${statusLabel(node.status)}</span>
       </button>
-    </li>`).join("") : `<li class="empty">${emptyMessage}</li>`;
+    </li>`).join("") : `<li class="empty"><span>${emptyMessage}</span>${emptyAction}</li>`;
   const rows = list.querySelectorAll<HTMLElement>(".problem-row");
   if (animateRows && !reducedMotion.matches && rows.length > 0) {
     gsap.fromTo(rows, { x: 10, opacity: 0 }, { x: 0, opacity: 1, duration: .3, stagger: .025, ease: "expo.out" });
@@ -167,7 +170,7 @@ function renderApp(animateListRows = true) {
   app.innerHTML = `
     <div class="workspace">
       <aside class="tree-pane" aria-labelledby="tree-title">
-        <header><h1 id="tree-title">Problem tree</h1></header>
+        <header><h1 id="tree-title">Problem tree</h1><button id="reload-tree" class="reload-tree" type="button">Reload</button></header>
         <button id="log-root-child" type="button" ${problemChildHandlerAvailable && !childComposerBusy ? "" : "disabled"}
           title="${problemChildHandlerAvailable ? "Create a problem directly under the tree root" : "No compatible problem composer available"}">New top-level problem</button>
         <nav aria-label="Problem DAG"><ul class="tree-root">${visibleTreeRoots(currentDag)
@@ -225,6 +228,15 @@ function bindWorkspace() {
     } else if (filterButton?.dataset.filter) {
       activeFilter = filterButton.dataset.filter;
       renderList();
+    } else if (target.closest("#clear-filters")) {
+      activeFilter = "all";
+      textFilter = "";
+      const search = document.querySelector<HTMLInputElement>("#problem-search");
+      if (search) search.value = "";
+      renderList(false);
+      search?.focus();
+    } else if (target.closest("#reload-tree")) {
+      if (dag) void loadDag(dag.rootCoordinate);
     } else if (target.closest("#log-child")) {
       void logChildProblem();
     } else if (target.closest("#log-root-child")) {
@@ -241,14 +253,14 @@ async function logRootChildProblem() {
   if (!root || !status || !button || childComposerBusy) return;
   childComposerBusy = true;
   button.disabled = true;
-  button.textContent = "Opening composer???";
+  button.textContent = "Opening composer…";
   if (selectedChildButton) selectedChildButton.disabled = true;
-  status.textContent = "Opening top-level problem composer???";
+  status.textContent = "Opening top-level problem composer…";
   try {
     const result = await openAdjacentProblemChildComposer(intent, root.problemId);
     if (!result.ok) throw new Error(result.error ?? "No problem composer accepted this request.");
     status.textContent = "Top-level problem composer opened.";
-    gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
+    if (!reducedMotion.matches) gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
   } catch (error) {
     console.error("Top-level problem composer intent failed", { rootCoordinate: root.coordinate, error });
     status.textContent = error instanceof Error ? error.message : "Problem composer could not be opened.";
@@ -276,7 +288,7 @@ async function logChildProblem() {
     });
     if (!result.ok) throw new Error(result.error ?? "No problem composer accepted this request.");
     status.textContent = `Child composer opened under ${node.title}.`;
-    gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
+    if (!reducedMotion.matches) gsap.fromTo(button, { scale: .97 }, { scale: 1, duration: .2, ease: "expo.out" });
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Problem composer could not be opened.";
   } finally {
@@ -318,7 +330,8 @@ async function loadDag(value: string) {
     problemEvents = [];
     dag = undefined;
     if (status) status.textContent = "Loading problem structure…";
-    if (submit) submit.disabled = true;
+    document.querySelector<HTMLElement>(".setup")?.setAttribute("aria-busy", "true");
+    if (submit) { submit.disabled = true; submit.textContent = "Loading…"; }
     const filters = [{ kinds: [31971], "#A": [coordinate] }];
     const subscription = outbox.subscribe(filters, { timeoutMs: 8000 });
     problemSubscription = subscription;
@@ -330,7 +343,7 @@ async function loadDag(value: string) {
       problemSubscription = undefined;
       console.warn("Live problem tree subscription closed", { rootCoordinate: coordinate, reason });
       const liveStatus = document.querySelector<HTMLOutputElement>("#app-status");
-      if (liveStatus) liveStatus.textContent = "Live updates stopped. Reload tree to reconnect.";
+      if (liveStatus) liveStatus.textContent = "Live updates stopped. Choose Reload to reconnect.";
     });
     const [{ events }, noteAvailability, composerAvailability] = await Promise.all([
       outbox.query(filters, { timeoutMs: 8000 }),
@@ -355,8 +368,9 @@ async function loadDag(value: string) {
   } catch (error) {
     if (generation !== loadGeneration) return;
     stopProblemSubscription();
+    document.querySelector<HTMLElement>(".setup")?.setAttribute("aria-busy", "false");
     if (status) status.textContent = error instanceof Error ? error.message : "Problem DAG could not be loaded.";
-    if (submit) submit.disabled = false;
+    if (submit) { submit.disabled = false; submit.textContent = "Load DAG"; }
   }
 }
 

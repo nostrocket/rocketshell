@@ -15,7 +15,7 @@
 * { box-sizing: border-box; }
 html, body, #app { min-width: 280px; min-height: 100%; margin: 0; background: var(--background); color: var(--text); }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 3px solid #ffbf47; outline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .boot-state, .error-state {
@@ -52,7 +52,7 @@ button:hover { border-color: var(--primary); color: var(--primary); }
   background: var(--surface);
   font: inherit;
 }
-.search input:focus { border-color: var(--primary); outline: none; }
+.search input:focus { border-color: var(--primary); }
 .stats { margin: 0; color: var(--muted); font-size: .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .live { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--muted); font-size: .68rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
 .live i { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
@@ -60,14 +60,15 @@ button:hover { border-color: var(--primary); color: var(--primary); }
 .live[data-state="off"] i { background: var(--warning); }
 
 .forest { display: grid; gap: 20px; padding-top: 34px; }
-.empty-forest { margin: 0; border: 1px dashed var(--line); border-radius: 14px; padding: 34px; color: var(--muted); text-align: center; }
+.empty-forest { display: grid; justify-items: center; gap: 16px; margin: 0; border: 1px dashed var(--line); border-radius: 14px; padding: 34px; color: var(--muted); text-align: center; }
+.empty-forest p { max-width: 46ch; margin: 0; line-height: 1.5; }
 
 .rocket { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 20px 22px; }
 .rocket-children .rocket { border-radius: 12px; padding: 14px 16px; }
 .rocket-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .toggle {
   display: grid;
-  width: 30px; height: 30px; min-height: 30px;
+  width: 44px; height: 44px; min-height: 44px;
   flex: 0 0 auto;
   place-items: center;
   padding: 0;
@@ -75,7 +76,7 @@ button:hover { border-color: var(--primary); color: var(--primary); }
 }
 .toggle svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
-.toggle-spacer { width: 30px; height: 30px; flex: 0 0 auto; }
+.toggle-spacer { width: 44px; height: 44px; flex: 0 0 auto; }
 .avatar {
   position: relative;
   display: grid;
@@ -145,7 +146,6 @@ button:hover { border-color: var(--primary); color: var(--primary); }
 @media (max-width: 380px) {
   .avatar { width: 36px; height: 36px; }
   .rocket-logo { width: 36px; height: 36px; }
-  .toggle, .toggle-spacer { width: 24px; height: 24px; min-height: 24px; }
   .rocket-meta { padding-left: 0; }
 }
 

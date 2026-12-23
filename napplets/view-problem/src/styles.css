@@ -50,12 +50,12 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .coordinate-entry > div { display:flex; gap:8px; }
 .coordinate-entry input { min-width:0; width:100%; min-height:52px; border:1px solid var(--line); padding:0 14px; color:var(--fg); background:var(--bg); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.78rem; caret-color:var(--blue); }
 .coordinate-entry button,.primary { border:0; color:var(--on-blue); background:var(--blue); font-weight:750; cursor:pointer; }
-.coordinate-entry button { flex:none; padding:0 20px; }
+.coordinate-entry button { flex:none; min-height:44px; padding:0 20px; }
 .coordinate-entry button:hover,.primary:hover:not(:disabled){background:var(--blue-dark)}
 .coordinate-entry output { display:block; min-height:1.4em; margin-top:10px; color:var(--error); font-size:.8rem; }
 .problem-view { width:min(1060px,100%); margin:auto; padding:0 clamp(20px,6vw,72px) 42px; }
 .topbar { display:flex; justify-content:space-between; align-items:center; min-height:72px; border-bottom:1px solid var(--line); }
-.topbar button,.related-action { border:0; padding:8px 0; color:var(--blue); background:transparent; text-decoration:underline; text-underline-offset:4px; cursor:pointer; }
+.topbar button,.related-action { display:inline-flex; align-items:center; min-height:44px; border:0; padding:8px 0; color:var(--blue); background:transparent; text-decoration:underline; text-underline-offset:4px; cursor:pointer; }
 .topbar-actions { display:flex; align-items:center; gap:18px; }
 .topbar button:disabled { color:var(--faint); cursor:not-allowed; text-decoration:none; }
 .topbar code { color:var(--muted); font-size:.74rem; }
@@ -134,7 +134,7 @@ video.problem-media { width:min(100%,760px); }
 .discussion .empty { display:block; color:var(--muted); }
 .comment-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; margin-top:20px; }
 .comment-entry textarea { min-height:54px; resize:vertical; border:1px solid var(--line); border-radius:12px; padding:15px 17px; color:var(--fg); background:var(--bg); line-height:1.45; caret-color:var(--blue); }
-.comment-entry button { min-width:94px; border:0; border-radius:12px; color:var(--on-blue); background:var(--blue); font-weight:750; cursor:pointer; }.comment-entry button:disabled{color:var(--faint);background:var(--line);cursor:not-allowed}
+.comment-entry button { min-width:94px; min-height:44px; border:0; border-radius:12px; color:var(--on-blue); background:var(--blue); font-weight:750; cursor:pointer; }.comment-entry button:disabled{color:var(--faint);background:var(--line);cursor:not-allowed}
 #app-status { display:block; min-height:1.4em; margin-top:14px; color:var(--muted); font-size:.8rem; }
 @media(max-width:680px){.setup{grid-template-columns:1fr;align-content:start}.setup-glyph{min-height:130px}.coordinate-entry{grid-column:1}.coordinate-entry>div{flex-direction:column}.coordinate-entry button{min-height:50px}.problem-view{padding-inline:18px}.problem-copy{padding-top:34px}.actions{align-items:stretch;flex-direction:column;gap:12px}.primary{width:100%}.claim-summary{grid-template-columns:auto minmax(0,1fr)}.claim-deadline{grid-column:2;justify-items:start;text-align:left}.comment-entry{grid-template-columns:1fr}.comment-entry button{min-height:48px}.discussion>ol>li{grid-template-columns:38px minmax(0,1fr);gap:12px}.avatar{width:36px;height:36px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important}.profile-name-loading{background-position-x:50%}.profile-avatar-loading{background-position:50% 0,0 0}}

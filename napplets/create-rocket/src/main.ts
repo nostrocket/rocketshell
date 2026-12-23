@@ -25,7 +25,15 @@ app.innerHTML = `<article class="sheet">
     </section>
     <div class="action"><output id="status" aria-live="polite">Draft stays local until preview and confirmation.</output><button id="preview" type="button">Review ignition <span>↗</span></button></div>
   </section>
-  <section id="review" hidden aria-labelledby="review-title"><span class="eyebrow">Final check</span><h2 id="review-title">Publish this ignition?</h2><p>Publishing creates a public, signed kind 31108 event. NOSTROCKET is a structural reference only; no link to it is added.</p><pre id="event-preview"></pre><div class="review-actions"><button id="back" type="button">Back to edit</button><button id="publish" type="button">Publish rocket</button></div></section>
+  <section id="review" hidden aria-labelledby="review-title">
+    <div id="review-form">
+      <span class="eyebrow">Final check</span><h2 id="review-title">Publish this ignition?</h2><p>Publishing creates a public, signed kind 31108 event. NOSTROCKET is a structural reference only; no link to it is added.</p><pre id="event-preview"></pre><div class="review-actions"><button id="back" type="button">Back to edit</button><button id="publish" type="button">Publish rocket</button></div>
+    </div>
+    <div id="review-success" hidden>
+      <span class="eyebrow">Ignition published</span><h2 id="review-success-title">Rocket launched.</h2><p>Signed event returned by shell:</p><code class="event-id" id="published-event-id"></code>
+      <div class="review-actions"><button id="ignite-another" type="button">Ignite another rocket</button></div>
+    </div>
+  </section>
 </article>`;
 
 const input = (id: string) => document.querySelector<HTMLInputElement>(`#${id}`)!;
@@ -37,6 +45,9 @@ const previewButton = document.querySelector<HTMLButtonElement>("#preview")!;
 const publishButton = document.querySelector<HTMLButtonElement>("#publish")!;
 const editor = document.querySelector<HTMLElement>("#editor")!;
 const review = document.querySelector<HTMLElement>("#review")!;
+const reviewForm = document.querySelector<HTMLElement>("#review-form")!;
+const reviewSuccess = document.querySelector<HTMLElement>("#review-success")!;
+const publishedEventId = document.querySelector<HTMLElement>("#published-event-id")!;
 const identifierInput = input("identifier");
 const identifierHint = document.querySelector<HTMLElement>("#identifier-hint")!;
 const problemOptions = document.querySelector<HTMLElement>("#problem-options")!;
@@ -118,7 +129,7 @@ async function resolveImageHash(url: string): Promise<string | undefined> {
 }
 
 function setStatus(message: string, state = "idle"): void { status.textContent = message; status.dataset.state = state; }
-function showEditor(): void { review.hidden = true; editor.hidden = false; pending = undefined; if (!reducedMotion) gsap.fromTo(editor, { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: .28, ease: "power2.out" }); }
+function showEditor(): void { review.hidden = true; reviewForm.hidden = false; reviewSuccess.hidden = true; review.setAttribute("aria-labelledby", "review-title"); editor.hidden = false; pending = undefined; if (!reducedMotion) gsap.fromTo(editor, { opacity: 0, x: -10 }, { opacity: 1, x: 0, duration: .28, ease: "power2.out" }); }
 
 async function showPreview(): Promise<void> {
   const draft = readDraft();
@@ -143,6 +154,7 @@ async function showPreview(): Promise<void> {
     } else setImageHint(IMAGE_HINT);
     pending = buildIgnitionTemplate(readDraft(), Math.floor(Date.now() / 1000));
     document.querySelector<HTMLElement>("#event-preview")!.textContent = JSON.stringify(pending, null, 2);
+    reviewForm.hidden = false; reviewSuccess.hidden = true; review.setAttribute("aria-labelledby", "review-title");
     editor.hidden = true; review.hidden = false;
     if (!reducedMotion) gsap.fromTo(review, { opacity: 0, x: 10 }, { opacity: 1, x: 0, duration: .32, ease: "power2.out" });
     publishButton.focus();
@@ -154,6 +166,7 @@ async function publish(): Promise<void> {
   const pendingIdentifier = pending.tags.find((tag) => tag[0] === "d")?.[1] ?? "";
   if (hasObservedRocketIdentifier(pendingIdentifier, observedIdentifiers)) { showEditor(); setStatus("Identifier is now used by an observed kind 31108 event. Choose another identifier.", "error"); syncIdentifierValidation(); return; }
   publishButton.disabled = true; publishButton.textContent = "Publishing…";
+  review.querySelector(".review-error")?.remove();
   try {
     const targetRelays = Array.from(new Set([
       ...observedRelays,
@@ -164,8 +177,11 @@ async function publish(): Promise<void> {
       relays: targetRelays,
       toOutbox: false,
     } : undefined);
-    review.innerHTML = `<span class="eyebrow">Ignition published</span><h2>Rocket launched.</h2><p>Signed event returned by shell:</p><code class="event-id">${id}</code>`;
-    if (!reducedMotion) gsap.fromTo("#review > *", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: .35, stagger: .06, ease: "power3.out" });
+    publishedEventId.textContent = id;
+    publishButton.disabled = false; publishButton.textContent = "Publish rocket";
+    reviewForm.hidden = true; reviewSuccess.hidden = false; review.setAttribute("aria-labelledby", "review-success-title");
+    document.querySelector<HTMLButtonElement>("#ignite-another")?.focus();
+    if (!reducedMotion) gsap.fromTo("#review-success > *", { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: .35, stagger: .06, ease: "power3.out" });
   } catch (error) {
     console.error("Rocket ignition publication failed", { identifier: input("identifier").value, error });
     publishButton.disabled = false; publishButton.textContent = "Publish rocket";
@@ -180,6 +196,14 @@ imageInput.addEventListener("input", () => { imageHash = ""; setImageHint(IMAGE_
 identifierInput.addEventListener("input", syncIdentifierValidation);
 previewButton.addEventListener("click", () => void showPreview());
 document.querySelector<HTMLButtonElement>("#back")!.addEventListener("click", showEditor);
+document.querySelector<HTMLButtonElement>("#ignite-another")!.addEventListener("click", () => {
+  identifierInput.value = ""; mission.value = ""; imageInput.value = ""; imageHash = "";
+  document.querySelector<HTMLOutputElement>("#mission-count")!.value = "0";
+  setImageHint(IMAGE_HINT); setStatus("Draft stays local until preview and confirmation."); syncIdentifierValidation();
+  showEditor();
+  void loadReferences();
+  identifierInput.focus();
+});
 publishButton.addEventListener("click", () => void publish());
 editor.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement && (event.target.type === "text" || event.target.type === "url")) { event.preventDefault(); void showPreview(); } });
 
@@ -277,8 +301,9 @@ async function loadReferences(pubkey?: string): Promise<void> {
 
     const problems = problemChoices(problemResponse.events as ChoiceResult[]);
     const repositories = repositoryChoices(repositoryResponse.events as ChoiceResult[], currentPubkey, relayPlan.relays);
-    problems.length ? renderChoices(problemOptions, "problem", problems) : renderState(problemOptions, "No problems found.", "empty");
-    repositories.length ? renderChoices(repositoryOptions, "repository", repositories) : renderState(repositoryOptions, "have you logged any git repositories?", "empty");
+    problems.length ? renderChoices(problemOptions, "problem", problems) : renderState(problemOptions, "No problems found. Create a problem in the tree, then try again.", "empty");
+    repositories.length ? renderChoices(repositoryOptions, "repository", repositories) : renderState(repositoryOptions, "No git repositories found for this account. Add one in your Nostr client, then try again.", "empty");
+    retryReferences.hidden = problems.length > 0 && repositories.length > 0;
     const incomplete = problemResponse.incomplete || problemResponse.error || repositoryResponse.incomplete || repositoryResponse.error;
     referenceStatus.dataset.state = incomplete ? "warning" : "idle";
     referenceStatus.value = incomplete ? "Some relays did not respond. Available choices may be incomplete." : `${problems.length} problem${problems.length === 1 ? "" : "s"} and ${repositories.length} git repositor${repositories.length === 1 ? "y" : "ies"} available.`;

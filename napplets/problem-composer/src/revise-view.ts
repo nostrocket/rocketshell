@@ -44,16 +44,18 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     node.dataset.error = String(error);
   }
 
-  function renderWaiting(message = "Waiting for problem…"): void {
+  function renderWaiting(message = "Waiting for problem…", options: { loading?: boolean; retry?: boolean } = {}): void {
     markdownEditor?.destroy();
     markdownEditor = undefined;
     current = undefined;
-    container.innerHTML = `<section class="waiting" aria-labelledby="waiting-title">
+    container.innerHTML = `<section class="waiting" aria-labelledby="waiting-title" aria-busy="${options.loading ? "true" : "false"}"${options.loading ? ' role="status"' : ""}>
     <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
     <div><h1 id="waiting-title">${escapeHtml(message)}</h1>
-    <p>Launch this napplet through a compatible <code>${EDIT_CONVENTION}</code> intent.</p></div>
+    <p>${options.loading ? "Reading the latest revision and problem ancestry…" : `Launch this napplet through a compatible <code>${EDIT_CONVENTION}</code> intent.`}</p>
+    ${options.retry ? '<button id="retry-load" type="button">Try again</button>' : ""}</div>
     <p id="status-message" class="status" role="status" aria-live="polite"></p>
   </section>`;
+    container.querySelector("#retry-load")?.addEventListener("click", () => { void loadProblem(problemId); });
     if (!reducedMotion) {
       gsap.fromTo(".waiting > *", { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: .45, stagger: .07, ease: "expo.out" });
     }
@@ -115,7 +117,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     container.innerHTML = `<article class="editor-shell">
     <header class="masthead">
       <div><strong>Edit problem</strong><code title="${problem.problemId}">${shortKey(problem.problemId)}</code></div>
-      <span class="authority ${problem.mayEdit ? "allowed" : "denied"}">${problem.mayEdit ? "Authorized editor" : "Read-only identity"}</span>
+      <div class="masthead-actions"><span class="authority ${problem.mayEdit ? "allowed" : "denied"}">${problem.mayEdit ? "Authorized editor" : "Read-only identity"}</span><button id="reload-problem" class="masthead-button" type="button" title="Reload current revision">Reload</button></div>
     </header>
     <div class="workspace">
       <section class="edit-panel" aria-labelledby="editor-title">
@@ -140,6 +142,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
     </div>
   </article>`;
     container.querySelector("#publish")?.addEventListener("click", () => void publishRevision());
+    container.querySelector("#reload-problem")?.addEventListener("click", () => { void loadProblem(problem.problemId); });
     const attachmentInput = container.querySelector<HTMLInputElement>("#attachment");
     attachmentInput?.addEventListener("change", () => void uploadAttachment(attachmentInput));
     bindParentEditor(problem.mayEdit, parentOptions, status, container);
@@ -193,7 +196,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
   async function loadProblem(id: string): Promise<boolean> {
     stopProblemSubscription();
     const generation = loadGeneration;
-    renderWaiting("Loading problem…");
+    renderWaiting("Loading problem…", { loading: true });
     try {
       const buffered: RelayEventResult[] = [];
       let hydrated = false;
@@ -208,7 +211,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
         if (problemSubscription !== subscription) return;
         problemSubscription = undefined;
         console.warn("Live editable problem subscription closed", { problemId: id, reason });
-        status("Live updates stopped. Reopen editor to reconnect.", true);
+        status("Live updates stopped. Choose Reload to reconnect.", true);
       });
       const response = await outbox.query({ kinds: [31971], "#d": [id], limit: 200 }, { limit: 200, timeoutMs: 8000 });
       if (generation !== loadGeneration) return false;
@@ -230,7 +233,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
         if (problemSubscription !== graphSubscription) return;
         problemSubscription = undefined;
         console.warn("Live problem DAG subscription closed", { problemId: id, graphRoot, reason });
-        status("Live ancestry updates stopped. Reopen editor to reconnect.", true);
+        status("Live ancestry updates stopped. Choose Reload to reconnect.", true);
       });
       subscription.close();
       problemEvents = Array.from(new Map([...initialEvents, ...graphResponse.events, ...buffered].map((result) => [result.event.id, result])).values());
@@ -242,7 +245,7 @@ export function mountReviseView(container: HTMLElement, ctx: AppContext, problem
       if (generation !== loadGeneration) return false;
       console.error("Problem revision load failed", { problemId: id, error });
       stopProblemSubscription();
-      renderWaiting("Problem unavailable");
+      renderWaiting("Problem unavailable", { retry: true });
       status(error instanceof Error ? error.message : "Problem could not be loaded.", true);
       return false;
     }
