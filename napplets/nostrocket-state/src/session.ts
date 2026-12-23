@@ -27,6 +27,7 @@ export const RELAY_HINTS = ["wss://nos.lol", "wss://relay.routstr.com", "wss://r
 export const IDENTITY_CHANGE_DEBOUNCE_MS = 100;
 
 const HEX_64 = /^[0-9a-f]{64}$/;
+const PROFILE_SUBSCRIPTION_TIMEOUT_MS = 8000;
 
 export type SessionQuery = (filters: Record<string, unknown>[], options: Record<string, unknown>) => Promise<{
   events: { event: NostrEvent }[];
@@ -157,6 +158,7 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
   let avatarRequested = new Map<string, string>();
   let warnedMissingResource = false;
   let profiledAuthors = new Set<string>();
+  let profileStreamCleanups = new Set<() => void>();
 
   let loadVersion = 0;
   let activationVersion = 0;
@@ -202,6 +204,13 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
     avatarUrls = new Map();
     avatarJobs.clear();
     avatarRequested.clear();
+  }
+
+  function closeProfileStreams(): void {
+    for (const cleanup of [...profileStreamCleanups]) {
+      try { cleanup(); } catch { /* stream already closed */ }
+    }
+    profileStreamCleanups.clear();
   }
 
   function abortActiveState(): void {
@@ -399,32 +408,115 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
     const fresh = authors.filter((author) => !profiledAuthors.has(author));
     if (!fresh.length) return;
     fresh.forEach((author) => profiledAuthors.add(author));
-    void (async () => {
-      listeners.onStatus("Loading names and avatars…");
+    listeners.onStatus("Loading names and avatars…");
+
+    const wanted = new Set(fresh);
+    const latest = new Map<string, NostrEvent>();
+    let settled = false;
+    let subscription: ReturnType<SessionSubscribe> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let renderTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const render = (): void => {
+      renderTimer = undefined;
+      if (version !== loadVersion || activationId !== activationVersion) return;
+      const view = buildView(false);
+      if (view) listeners.onRender(view);
+    };
+
+    const cleanup = (): void => {
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (renderTimer !== undefined) {
+        clearTimeout(renderTimer);
+        renderTimer = undefined;
+      }
+      profileStreamCleanups.delete(cleanup);
       try {
-        const response = await deps.query([{ kinds: [0], authors: fresh, limit: fresh.length }], { authors: fresh, limit: fresh.length, timeoutMs: 8000 });
-        if (version !== loadVersion || activationId !== activationVersion) return;
-        const found = holderProfilesFromEvents(fresh, response.events.map(({ event }) => event as NostrEvent));
-        for (const [author, profile] of found) profiles.set(author, profile);
-        const view = buildView(false);
-        if (view) listeners.onRender(view);
-        listeners.onStatus(profiles.size ? "Profiles loaded." : "No profiles found; showing pubkeys.");
-        const pictures = [...found.entries()].filter((entry): entry is [string, HolderProfile & { picture: string }] => Boolean(entry[1].picture));
-        if (pictures.length && !deps.resourceBytes) {
+        subscription?.close();
+      } catch {
+        // Stream is already closed.
+      }
+    };
+
+    const finish = (): void => {
+      if (settled) return;
+      if (renderTimer !== undefined) {
+        clearTimeout(renderTimer);
+        render();
+      }
+      cleanup();
+      if (version !== loadVersion || activationId !== activationVersion) return;
+      listeners.onStatus(profiles.size ? "Profiles loaded." : "No profiles found; showing pubkeys.");
+    };
+
+    const scheduleRender = (): void => {
+      if (renderTimer !== undefined) return;
+      renderTimer = setTimeout(render, 0);
+    };
+
+    profileStreamCleanups.add(cleanup);
+
+    const onEvent = ({ event }: { event: NostrEvent }): void => {
+      if (settled || version !== loadVersion || activationId !== activationVersion) return;
+      if (!event || event.kind !== 0 || !wanted.has(event.pubkey)) return;
+      const current = latest.get(event.pubkey);
+      if (current && (event.created_at < current.created_at || (event.created_at === current.created_at && event.id >= current.id))) return;
+      latest.set(event.pubkey, event);
+      const found = holderProfilesFromEvents(fresh, [...latest.values()]);
+      let changed = false;
+      for (const [author, profile] of found) {
+        const previous = profiles.get(author);
+        if (previous && previous.name === profile.name && previous.picture === profile.picture) continue;
+        profiles.set(author, profile);
+        changed = true;
+        if (!profile.picture) continue;
+        if (!deps.resourceBytes) {
           if (!warnedMissingResource) {
             warnedMissingResource = true;
-            console.warn("Holder profile pictures unavailable; shell resource domain is missing", { holders: pictures.length });
+            console.warn("Holder profile pictures unavailable; shell resource domain is missing", { holders: found.size });
           }
-          return;
+          continue;
         }
-        if (deps.resourceBytes) {
-          for (const [owner, profile] of pictures) loadAvatar(owner, profile.picture, activationId, version);
-        }
-      } catch (error) {
-        console.warn("Holder profile metadata query failed; using pubkey fallbacks", { authors: fresh, error });
-        if (version === loadVersion && activationId === activationVersion) listeners.onStatus("Holder profiles unavailable; showing pubkeys.");
+        loadAvatar(author, profile.picture, activationId, version);
       }
-    })();
+      if (changed) scheduleRender();
+      if (latest.size === fresh.length) finish();
+    };
+
+    const onClosed = (reason?: unknown): void => {
+      if (settled) return;
+      if (reason) console.warn("Holder profile subscription closed early; using available profiles", { authors: fresh.length, reason });
+      finish();
+    };
+
+    try {
+      // NAP-OUTBOX draft napplet/naps#32 at
+      // 8865f73d52a4864afee145f28d26520476273927
+      // (https://github.com/napplet/naps/pull/32): subscribe opens a live
+      // event stream and pushes matching outbox.event results until closed.
+      // Holder profiles render as events arrive instead of waiting for EOSE.
+      subscription = deps.subscribe(
+        [{ kinds: [0], authors: fresh, limit: fresh.length }],
+        { authors: fresh, limit: fresh.length, timeoutMs: PROFILE_SUBSCRIPTION_TIMEOUT_MS }
+      );
+      if (settled) {
+        subscription.close();
+        return;
+      }
+      subscription.on("event", onEvent);
+      subscription.on("closed", onClosed);
+    } catch (error) {
+      console.warn("Holder profile metadata subscription failed; using pubkey fallbacks", { authors: fresh, error });
+      cleanup();
+      if (version === loadVersion && activationId === activationVersion) listeners.onStatus("Holder profiles unavailable; showing pubkeys.");
+      return;
+    }
+
+    timer = setTimeout(() => finish(), PROFILE_SUBSCRIPTION_TIMEOUT_MS);
   }
 
   function loadPending(event: NostrEvent, coordinate: string, activationId: number, version: number): void {
@@ -504,6 +596,7 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
       profiledAuthors = new Set();
       warnedMissingResource = false;
       clearAvatars();
+      closeProfileStreams();
     }
     selectedCoordinate = coordinate;
     const activation: Activation = {
@@ -598,6 +691,7 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
     abortActiveState();
     activationVersion += 1;
     clearAvatars();
+    closeProfileStreams();
     profiles = new Map();
     pendingRequests = [];
     pendingError = undefined;
@@ -853,6 +947,7 @@ export function createSession(deps: SessionDeps, listeners: SessionListeners): N
     pendingIdentity = undefined;
     abortActiveState();
     clearAvatars();
+    closeProfileStreams();
   }
 
   return {

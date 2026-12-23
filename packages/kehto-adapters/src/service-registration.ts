@@ -19,6 +19,18 @@ import { createShellOutboxService, type OutboxPublishConsentContext } from "./ou
 /** How long to wait for another user's NIP-65 list before routing without it. */
 const RELAY_LIST_TIMEOUT_MS = 4_000;
 const NIP_65_RELAYS_PER_CATEGORY = 4;
+/**
+ * Per-plan cap on NIP-65-derived relay origins. The Services default is the
+ * Firewall approval budget (127 origins), which lets a broad author set fan
+ * one query across a hundred relays. Authority: NAP-OUTBOX draft PR
+ * https://github.com/napplet/naps/pull/32 at
+ * 8865f73d52a4864afee145f28d26520476273927, Security Considerations:
+ * "Shells SHOULD limit broad outbox queries" and "Unbounded author sets,
+ * missing limits, and broad subscriptions can exhaust shell and relay
+ * resources. Shells SHOULD enforce limits, timeouts, and maximum subscription
+ * counts."
+ */
+export const MAX_NIP65_READ_RELAY_ORIGINS = 16;
 
 /** Strict policy for napplet-supplied relay URLs; host-configured relays stay shell-owned. */
 const nappletRelayPolicy = createRelayPolicy();
@@ -229,7 +241,8 @@ export function registerCoreServices(shell: Pick<ShellBridge, "runtime" | "publi
       if (readRelays.includes(url) || writeRelays.includes(url)) return true;
       try { nappletRelayPolicy.normalize(url, "explicit"); return true; } catch { return false; }
     },
-    defaultTimeoutMs: 4_000
+    defaultTimeoutMs: 4_000,
+    maxRelayOrigins: MAX_NIP65_READ_RELAY_ORIGINS
   });
   const outboxRouter = createStoreAwareOutboxRouter({
     ...relayOutboxRouter,

@@ -120,6 +120,49 @@ describe("core service lifecycle", () => {
     expect(queried).toEqual([["wss://write.example/"]]);
     registration.close(); engine.shutdownNostrServices();
   });
+  it("caps NIP-65-derived relay fanout per outbox read plan", async () => {
+    const handlers = new Map<string, ServiceHandler>();
+    const runtime = {
+      registerService: (name: string, handler: ServiceHandler) => handlers.set(name, handler),
+      sessionRegistry: { getAllEntries: () => [] }
+    } as unknown as Runtime;
+    const { engine, adapters } = await freshAdapters();
+    const authors: string[] = [];
+    for (let index = 0; index < adapters.MAX_NIP65_READ_RELAY_ORIGINS + 4; index += 1) {
+      const relayList = finalizeEvent({
+        kind: 10002,
+        created_at: 2,
+        content: "",
+        tags: [["r", "wss://relay-" + String(index) + ".test/"]]
+      }, generateSecretKey());
+      engine.ingress.admit(relayList, "local:test");
+      authors.push(relayList.pubkey);
+    }
+    const queried: string[] = [];
+    vi.spyOn(engine.relayPool, "req").mockImplementation((relays) => {
+      const selected = (Array.isArray(relays) ? relays : []).map(String);
+      queried.push(...selected);
+      return of(...selected.map((from) => ({ type: "EOSE", from }) as never)).pipe(delay(0));
+    });
+    const registration = adapters.registerCoreServices({ runtime, publishIdentityChanged: vi.fn() }, {
+      directReadRelays: ["wss://read.example/"],
+      directWriteRelays: ["wss://write.example/"]
+    });
+    const send = vi.fn();
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.resolveRelays", id: "plan", target: { authors, direction: "read" }
+    } as never, send);
+    handlers.get("outbox")!.handleMessage("window-1", {
+      type: "outbox.query", id: "query", filters: [{ kinds: [0], authors }], options: { limit: authors.length, timeoutMs: 1_000 }
+    } as never, send);
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { timeout: 1_500 });
+
+    const planReply = send.mock.calls.find(([message]) => message.id === "plan")?.[0] as { plan?: { relays?: string[] } };
+    expect(planReply.plan?.relays).toHaveLength(adapters.MAX_NIP65_READ_RELAY_ORIGINS);
+    expect(new Set(queried).size).toBe(adapters.MAX_NIP65_READ_RELAY_ORIGINS);
+    registration.close(); engine.shutdownNostrServices();
+  });
   it("labels ephemeral outbox relay plans as shell fallback", async () => {
     const handlers = new Map<string, ServiceHandler>();
     const runtime = {

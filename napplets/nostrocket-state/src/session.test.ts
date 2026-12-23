@@ -91,7 +91,11 @@ const wait = (ms = 0): Promise<void> => new Promise((resolve) => setTimeout(reso
 const flush = async (turns = 4): Promise<void> => {
   for (let index = 0; index < turns; index += 1) await wait(0);
 };
-const callKind = (call: QueryCall): number => Number((call.filters[0] as Record<string, unknown>).kinds instanceof Array ? ((call.filters[0] as Record<string, unknown>).kinds as number[])[0] : undefined);
+const kindOf = (filters: Record<string, unknown>[]): number => {
+  const kinds = (filters[0] as Record<string, unknown> | undefined)?.kinds;
+  return Array.isArray(kinds) ? Number(kinds[0]) : NaN;
+};
+const callKind = (call: QueryCall): number => kindOf(call.filters);
 const callAuthors = (call: QueryCall): string[] | undefined => {
   const authors = (call.filters[0] as Record<string, unknown>).authors;
   return Array.isArray(authors) ? authors as string[] : undefined;
@@ -102,12 +106,11 @@ function baseHandler(overrides: {
   anchor?: () => Promise<QueryResult>;
   census?: () => Promise<QueryResult>;
   trusted?: (authors: string[], options: Record<string, unknown>) => Promise<QueryResult>;
-  kind0?: (authors: string[]) => Promise<QueryResult>;
   pending?: (coordinate: string) => Promise<QueryResult>;
 } = {}): QueryHandler {
   return async (filters, options) => {
     const filter = filters[0] as Record<string, unknown>;
-    const kind = callKind({ filters, options });
+    const kind = kindOf(filters);
     if (kind === 30166) return overrides.nip66 ? overrides.nip66() : { events: [] };
     if (kind === 3) return overrides.anchor ? overrides.anchor() : { events: [] };
     if (kind === 31108) {
@@ -115,7 +118,6 @@ function baseHandler(overrides: {
       if (Array.isArray(authors)) return overrides.trusted ? overrides.trusted(authors as string[], options) : { events: [] };
       return overrides.census ? overrides.census() : { events: [] };
     }
-    if (kind === 0) return overrides.kind0 ? overrides.kind0((filter.authors as string[]) ?? []) : { events: [] };
     if (kind === 1409) return overrides.pending ? overrides.pending(((filter["#a"] as string[]) ?? [])[0]) : { events: [] };
     return { events: [] };
   };
@@ -128,6 +130,7 @@ afterEach(() => {
 
 function makeHarness(config: {
   query: QueryHandler;
+  subscribe?: (filters: Record<string, unknown>[], options: Record<string, unknown>, sub: FakeSub) => void;
   getPublicKey?: () => Promise<string>;
   getFollows?: () => Promise<string[]>;
   readCache?: SessionDeps["readCache"];
@@ -163,7 +166,8 @@ function makeHarness(config: {
   });
   const subscribe = vi.fn((filters: Record<string, unknown>[], options: Record<string, unknown>) => {
     const callbacks = new Map<string, (value: unknown) => void>();
-    const close = vi.fn();
+    let closed = false;
+    const close = vi.fn(() => { closed = true; });
     const sub: FakeSub = {
       filters,
       options,
@@ -172,6 +176,11 @@ function makeHarness(config: {
       emitClosed(reason) { callbacks.get("closed")?.(reason); }
     };
     subscriptions.push(sub);
+    if (config.subscribe) {
+      setTimeout(() => {
+        if (!closed) config.subscribe!(filters, options, sub);
+      }, 0);
+    }
     return {
       on(type: "event" | "closed", callback: (value: unknown) => void) { callbacks.set(type, callback); },
       close
@@ -208,7 +217,6 @@ describe("nostrocket session loading", () => {
     const anchor = deferred<QueryResult>();
     const follows = deferred<string[]>();
     const pending = deferred<QueryResult>();
-    const kind0 = deferred<QueryResult>();
     const getFollows = vi.fn(() => follows.promise);
     const state = makeStateEvent(NOSTROCKET_AUTHOR, "NOSTROCKET", "1", [[pk(21), pk(31), "10"]]);
     const h = makeHarness({
@@ -217,8 +225,7 @@ describe("nostrocket session loading", () => {
         nip66: () => nip66.promise,
         anchor: () => anchor.promise,
         census: async () => ({ events: [{ event: state }] }),
-        pending: () => pending.promise,
-        kind0: () => kind0.promise
+        pending: () => pending.promise
       })
     });
     const loadPromise = h.session.load();
@@ -243,10 +250,10 @@ describe("nostrocket session loading", () => {
     await flush();
     expect(h.listeners.onRender).toHaveBeenCalledWith(expect.objectContaining({ event: state, animate: true }));
     expect(h.calls.some((call) => callKind(call) === 1409)).toBe(true);
-    expect(h.calls.some((call) => callKind(call) === 0)).toBe(true);
+    expect(h.calls.some((call) => callKind(call) === 0)).toBe(false);
+    expect(h.subscriptions.some((sub) => kindOf(sub.filters) === 0)).toBe(true);
 
     pending.resolve({ events: [] });
-    kind0.resolve({ events: [] });
     follows.resolve([]);
     anchor.resolve({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, []) }] });
     await loadPromise;
@@ -264,16 +271,17 @@ describe("nostrocket session loading", () => {
     const resourceBytes = vi.fn((url: string) => resources.get(url)!.promise);
     const h = makeHarness({
       resourceBytes,
+      subscribe: (filters, _options, sub) => {
+        if (kindOf(filters) !== 0) return;
+        const authors = ((filters[0] as Record<string, unknown>).authors as string[] | undefined) ?? [];
+        for (const author of authors) {
+          if (author === alice) sub.emitEvent(profileEvent(alice, { name: "Alice", picture: alicePicture }, "b"));
+          if (author === bob) sub.emitEvent(profileEvent(bob, { name: "Bob", picture: bobPicture }, "c"));
+        }
+      },
       query: baseHandler({
         anchor: async () => ({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, []) }] }),
-        census: async () => ({ events: [{ event: state }] }),
-        kind0: async (authors) => ({
-          events: authors.flatMap((author) => {
-            if (author === alice) return [{ event: profileEvent(alice, { name: "Alice", picture: alicePicture }, "b") }];
-            if (author === bob) return [{ event: profileEvent(bob, { name: "Bob", picture: bobPicture }, "c") }];
-            return [];
-          })
-        })
+        census: async () => ({ events: [{ event: state }] })
       })
     });
     await h.session.load();
@@ -302,6 +310,40 @@ describe("nostrocket session loading", () => {
     const secondUrl = h.createObjectUrl.mock.results[1]?.value as string;
     expect(h.listeners.onAvatar).toHaveBeenCalledWith(bob, secondUrl);
     expect(h.session.getSnapshot().avatarUrls.size).toBe(2);
+  });
+
+  it("streams holder profiles from subscription events without waiting for the stream to close", async () => {
+    const alice = pk(21);
+    const bob = pk(22);
+    const state = makeStateEvent(NOSTROCKET_AUTHOR, "NOSTROCKET", "1", [[alice, pk(31), "10"], [bob, pk(32), "5"]]);
+    const h = makeHarness({
+      query: baseHandler({
+        anchor: async () => ({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, []) }] }),
+        census: async () => ({ events: [{ event: state }] })
+      })
+    });
+    await h.session.load();
+    await flush();
+
+    const profileSub = h.subscriptions.find((sub) => kindOf(sub.filters) === 0);
+    expect(profileSub).toBeDefined();
+    expect(h.calls.some((call) => callKind(call) === 0)).toBe(false);
+    expect(profileSub!.close).not.toHaveBeenCalled();
+    h.listeners.onRender.mockClear();
+
+    profileSub!.emitEvent(profileEvent(alice, { name: "Alice" }, "b"));
+    await flush();
+    const partial = h.listeners.onRender.mock.calls.at(-1)?.[0] as StateView | undefined;
+    expect(partial?.profiles.get(alice)?.name).toBe("Alice");
+    expect(partial?.profiles.has(bob)).toBe(false);
+    expect(profileSub!.close).not.toHaveBeenCalled();
+
+    profileSub!.emitEvent(profileEvent(bob, { name: "Bob" }, "c"));
+    await flush();
+    const complete = h.listeners.onRender.mock.calls.at(-1)?.[0] as StateView | undefined;
+    expect(complete?.profiles.get(alice)?.name).toBe("Alice");
+    expect(complete?.profiles.get(bob)?.name).toBe("Bob");
+    expect(profileSub!.close).toHaveBeenCalledOnce();
   });
 
   it("uses cached viewer follows immediately while revalidating live and fetches the discovery delta", async () => {
@@ -380,11 +422,15 @@ describe("nostrocket account changes", () => {
       getPublicKey: async () => currentViewer,
       writeCache,
       resourceBytes,
+      subscribe: (filters, _options, sub) => {
+        if (kindOf(filters) !== 0) return;
+        const authors = ((filters[0] as Record<string, unknown>).authors as string[] | undefined) ?? [];
+        if (authors.includes(holder)) sub.emitEvent(profileEvent(holder, { name: "Alice", picture: "https://img.example/a.png" }));
+      },
       query: baseHandler({
         anchor: async () => ({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, [anchorFollow]) }] }),
         census: async () => ({ events: [{ event: currentState }, { event: rocketR }, { event: rocketU }] }),
-        trusted: async (authors) => ({ events: authors.includes(followedByB) ? [{ event: rocketS }] : [] }),
-        kind0: async (authors) => ({ events: authors.includes(holder) ? [{ event: profileEvent(holder, { name: "Alice", picture: "https://img.example/a.png" }) }] : [] })
+        trusted: async (authors) => ({ events: authors.includes(followedByB) ? [{ event: rocketS }] : [] })
       })
     });
     await h.session.load();
@@ -475,10 +521,14 @@ describe("nostrocket account changes", () => {
       getFollows,
       getPublicKey: async () => currentViewer,
       resourceBytes,
+      subscribe: (filters, _options, sub) => {
+        if (kindOf(filters) !== 0) return;
+        const authors = ((filters[0] as Record<string, unknown>).authors as string[] | undefined) ?? [];
+        if (authors.includes(holder)) sub.emitEvent(profileEvent(holder, { name: "Alice", picture: "https://img.example/a.png" }));
+      },
       query: baseHandler({
         anchor: async () => ({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, []) }] }),
         census: async () => ({ events: [{ event: nostrocketState }, { event: rocketR }] }),
-        kind0: async (authors) => ({ events: authors.includes(holder) ? [{ event: profileEvent(holder, { name: "Alice", picture: "https://img.example/a.png" }) }] : [] }),
         pending: async (coordinate) => ({ events: coordinate === NOSTROCKET_COORDINATE ? [{ event: pendingNostrocket }] : [] })
       })
     });
@@ -598,16 +648,15 @@ describe("nostrocket stale work guards", () => {
     const resourceBytes = vi.fn(() => resource.promise);
     const h = makeHarness({
       resourceBytes,
+      subscribe: (filters, _options, sub) => {
+        if (kindOf(filters) !== 0) return;
+        const authors = ((filters[0] as Record<string, unknown>).authors as string[] | undefined) ?? [];
+        if (authors.includes(holder)) sub.emitEvent(profileEvent(holder, { name: "Alice", picture }, "b"));
+        if (authors.includes(otherHolder)) sub.emitEvent(profileEvent(otherHolder, { name: "Bob" }, "c"));
+      },
       query: baseHandler({
         anchor: async () => ({ events: [{ event: followEvent(NOSTROCKET_AUTHOR, [anchorFollow]) }] }),
         census: async () => ({ events: [{ event: nostrocketState }, { event: rocketR }] }),
-        kind0: async (authors) => ({
-          events: authors.includes(holder)
-            ? [{ event: profileEvent(holder, { name: "Alice", picture }, "b") }]
-            : authors.includes(otherHolder)
-              ? [{ event: profileEvent(otherHolder, { name: "Bob" }, "c") }]
-              : []
-        }),
         pending: (coordinate) => coordinate === NOSTROCKET_COORDINATE ? pendingFirst.promise : pendingSecond.promise
       })
     });
