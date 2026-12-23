@@ -74,6 +74,38 @@ const windowLayout = async (page: Page, iframeTitle: string) => page.locator(`.n
   hidden: (element as HTMLElement).hidden
 }));
 
+const waitForSettledWindowLayouts = async (page: Page, iframeTitles: readonly string[]): Promise<void> => {
+  let previous = "";
+  let stable = 0;
+  await expect.poll(async () => {
+    const state = await page.evaluate((titles) => {
+      const container = document.querySelector("#windows");
+      if (!container) return { ready: false, key: "" };
+      const rows = titles.map((title) => {
+        const iframe = container.querySelector<HTMLIFrameElement>(`iframe[title="${title}"]`);
+        const host = iframe?.closest<HTMLElement>(".napplet-window");
+        if (!host) return { title, ready: false, column: "", row: "" };
+        const style = getComputedStyle(host);
+        const ready = !host.hidden
+          && host.dataset.startupPending !== "true"
+          && host.dataset.layoutPending !== "true"
+          && host.dataset.windowClosing !== "true"
+          && host.dataset.windowMotion === undefined
+          && style.gridColumn !== ""
+          && style.gridRow !== "";
+        return { title, ready, column: style.gridColumn, row: style.gridRow };
+      });
+      return {
+        ready: rows.every(({ ready }) => ready),
+        key: JSON.stringify(rows.map(({ title, column, row }) => [title, column, row]))
+      };
+    }, iframeTitles);
+    if (!state.ready) { previous = ""; stable = 0; return false; }
+    if (state.key === previous) stable += 1; else { stable = 0; previous = state.key; }
+    return stable >= 2;
+  }, { timeout: 15_000, intervals: [50, 50, 100, 250, 500, 1000] }).toBe(true);
+};
+
 test("starts under repository subpath and gains service-worker control", async ({ page }) => {
   await page.goto("./");
   await expect(page).toHaveTitle("Rocketshell");
@@ -1508,6 +1540,7 @@ test("keyboard window switching, show desktop, and undo close preserve visibilit
   const ids = await launcherCatalogIds(page);
   const originalOrder = [ids["navigate-problem-tree"], ids["nostrocket-state"]];
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual(originalOrder);
+  await waitForSettledWindowLayouts(page, ["navigate-problem-tree", "nostrocket-state"]);
   const treeLayout = await windowLayout(page, "navigate-problem-tree");
   const stateLayout = await windowLayout(page, "nostrocket-state");
   const modifier = await primaryModifier(page);
@@ -1558,6 +1591,7 @@ test("keyboard window switching, show desktop, and undo close preserve visibilit
   await expect(page.locator('iframe[title="platform-fixture"]')).toHaveCount(1);
   await closeFixtureWindow(page);
   await expect.poll(() => sessionWindowCatalogIds(page)).toEqual(originalOrder);
+  await waitForSettledWindowLayouts(page, ["navigate-problem-tree", "nostrocket-state"]);
   expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
   expect(await windowLayout(page, "nostrocket-state")).toEqual(stateLayout);
   await expect(page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])')).toBeVisible();
@@ -1573,6 +1607,7 @@ test("screen navigation focuses windows and restores hidden windows by keyboard 
   await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
   await page.locator("#rockets-viewer-trigger").click();
   await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  await waitForSettledWindowLayouts(page, ["navigate-problem-tree", "nostrocket-state"]);
   const treeLayout = await windowLayout(page, "navigate-problem-tree");
   const stateLayout = await windowLayout(page, "nostrocket-state");
   const modifier = await primaryModifier(page);

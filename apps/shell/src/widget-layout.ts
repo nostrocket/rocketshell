@@ -1353,7 +1353,10 @@ export const createWidgetGrid = (
 
   const mutationObserver = new MutationObserver((records) => {
     if (records.some((record) => record.target === container ||
-      (record.type === "attributes" && record.target instanceof HTMLElement && record.target.parentElement === container))) sync();
+      (record.type === "attributes"
+        && record.target instanceof HTMLElement
+        && record.target.parentElement === container
+        && record.target.classList.contains("napplet-window")))) sync();
   });
   mutationObserver.observe(container, {
     childList: true,

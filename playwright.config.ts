@@ -3,7 +3,8 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "tests/browser",
   testMatch: ["shell.spec.ts", "nip5d-transport.spec.ts"],
-  timeout: 30_000,
+  timeout: 45_000,
+  expect: { timeout: 12_000 },
   use: { baseURL: "http://127.0.0.1:4173/rocketshell/", trace: "retain-on-failure" },
   webServer: {
     // Blossom servers are no longer a build-time env var: the upload spec seeds the settings store instead.

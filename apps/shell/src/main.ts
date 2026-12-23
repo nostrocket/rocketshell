@@ -1008,7 +1008,7 @@ void bootstrap({
     const empty = emptyWorkspaceVisible(platform.windows.listWindowIds().length);
     if (!empty) {
       gsap.killTweensOf(emptyWorkspace);
-      emptyWorkspace.hidden = true;
+      if (!emptyWorkspace.hidden) emptyWorkspace.hidden = true;
       return;
     }
     if (!emptyWorkspace.hidden) return;

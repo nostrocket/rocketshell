@@ -136,20 +136,45 @@ export class NappletWindowManager {
     this.#notifyWindowsChanged();
   }
 
+  /**
+   * Focuses the window iframe. Firefox ignores focus() on sandboxed srcdoc frames while
+   * keyboard or click events dispatch, and can reject it before the frame has a document,
+   * so retry on load and over a few short ticks until the iframe owns focus.
+   */
+  #focusIframe(target: ManagedNappletWindow): void {
+    const windowId = target.identity.windowId;
+    const doc = globalThis.document as Document | undefined;
+    if (!doc || !("activeElement" in doc)) {
+      target.iframe.focus();
+      return;
+    }
+    const focus = (): boolean => {
+      if (this.#windows.get(windowId) !== target) return true;
+      target.iframe.focus();
+      return doc.activeElement === target.iframe;
+    };
+    if (focus()) return;
+    if (typeof target.iframe.addEventListener === "function") {
+      target.iframe.addEventListener("load", () => {
+        if (this.#windows.get(windowId) === target) focus();
+      }, { once: true });
+    }
+    let attempt = 0;
+    const retry = (): void => {
+      attempt += 1;
+      if (attempt > 5 || this.#windows.get(windowId) !== target) return;
+      if (focus()) return;
+      setTimeout(retry, Math.min(16 * attempt, 100));
+    };
+    setTimeout(retry, 0);
+  }
+
   /** Focuses a window without changing any window's visibility or geometry. */
   activate(windowId: string): void {
     const target = this.#windows.get(windowId);
     if (!target) return;
     this.#focusedWindowId = windowId;
-    target.iframe.focus();
-    const doc = globalThis.document as Document | undefined;
-    if (doc && "activeElement" in doc && doc.activeElement !== target.iframe) {
-      // Firefox ignores focus() on sandboxed srcdoc frames while keyboard or click events dispatch,
-      // so retry once after the event finishes. Visibility and geometry stay untouched.
-      setTimeout(() => {
-        if (this.#windows.get(windowId) === target && doc.activeElement !== target.iframe) target.iframe.focus();
-      }, 0);
-    }
+    this.#focusIframe(target);
     this.#notifyWindowsChanged();
   }
 
@@ -171,7 +196,7 @@ export class NappletWindowManager {
     } else if (!callerWindowId) {
       for (const [candidateId, candidate] of this.#windows) candidate.element.hidden = candidateId !== windowId;
     }
-    target.iframe.focus();
+    this.#focusIframe(target);
     this.#notifyWindowsChanged();
   }
 
