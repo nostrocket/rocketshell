@@ -8,6 +8,7 @@ import {
   getPatchDiffText,
   getRepoBlossoms,
   getRepoCloneUrls,
+  getRepoDescription,
   getRepoHashtags,
   getRepoIsPrivate,
   getRepoLegacyMaintainers,
@@ -83,6 +84,12 @@ describe("repository announcement extractors", () => {
     expect(getRepoIsPrivate(buzzRepo)).toBe(true);
     const emptyRepo = event({ kind: 30617, tags: [["d", "x"]] });
     expect(getRepoCloneUrls(emptyRepo)).toEqual([]);
+    const blob = "A".repeat(160);
+    const blobRepo = event({ kind: 30617, pubkey: alice, content: blob, tags: [["d", "opaque"], ["name", "Opaque"], ["description", blob]] });
+    expect(getRepoDescription(blobRepo)).toBe("");
+    expect(extractRepoAnnouncement(blobRepo)!.description).toBe("");
+    const mixedRepo = event({ kind: 30617, pubkey: alice, content: "readable fallback", tags: [["d", "opaque"], ["description", blob]] });
+    expect(getRepoDescription(mixedRepo)).toBe("readable fallback");
   });
 });
 

@@ -1,6 +1,6 @@
 import { config, identity, intent, link, resource, storage, themeGet, themeOnChanged } from "@napplet/sdk";
 import type { IntentDelivery } from "@napplet/sdk";
-import { decodeNaddr, parseRepoCoordinate, validateLinkUrl } from "../domain/format";
+import { decodeNaddr, normalizePubkey, parseRepoCoordinate, validateLinkUrl } from "../domain/format";
 import { CONFIG_SCHEMA, DEFAULT_CONFIG, normalizeConfig, type ExplorerConfig } from "../domain/selectors";
 import type { RuntimeCapabilities } from "./capabilities";
 import type { QueryLogger } from "./query-runner";
@@ -312,10 +312,16 @@ export class ConfigController {
   }
 }
 
+export interface FollowsReadResult {
+  follows: string[];
+  error?: string;
+}
+
 export interface IdentityController {
   available: boolean;
   pubkey: string;
   ready: Promise<void>;
+  getFollows(): Promise<FollowsReadResult>;
   teardown(): void;
 }
 
@@ -326,6 +332,28 @@ export function createIdentityController(caps: RuntimeCapabilities, onChange: (p
     available: caps.identity,
     pubkey: "",
     ready: Promise.resolve(),
+    async getFollows(): Promise<FollowsReadResult> {
+      if (tornDown || !caps.identity || !controller.pubkey) return { follows: [] };
+      try {
+        const raw = await identity.getFollows();
+        if (tornDown) return { follows: [] };
+        const follows: string[] = [];
+        const seen = new Set<string>();
+        if (Array.isArray(raw)) {
+          for (const value of raw) {
+            const pubkey = normalizePubkey(value);
+            if (pubkey && !seen.has(pubkey)) {
+              seen.add(pubkey);
+              follows.push(pubkey);
+            }
+          }
+        }
+        return { follows };
+      } catch (error) {
+        logger.warn("[nip34-explorer] identity follows read failed; continuing without follow ranking", { error });
+        return { follows: [], error: error instanceof Error ? error.message : String(error) };
+      }
+    },
     teardown(): void {
       if (tornDown) return;
       tornDown = true;
@@ -460,7 +488,7 @@ export async function openExternalLink(url: string, label: string, caps: Runtime
   }
 }
 
-const MAX_AVATAR_BYTES = 512 * 1024;
+const MAX_AVATAR_BYTES = 1536 * 1024;
 
 export interface AvatarLoaderOptions {
   caps: RuntimeCapabilities;

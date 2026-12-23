@@ -2,7 +2,7 @@ import { outbox } from "@napplet/sdk";
 import type { NostrFilter, OutboxQueryOptions, OutboxSubscription } from "@napplet/sdk";
 import { normalizeEvents } from "../domain/events";
 import type { NostrEvent } from "../domain/types";
-import { normalizePubkey, normalizeRelayUrls } from "../domain/format";
+import { normalizePubkey, publicRelayHints } from "../domain/format";
 
 export interface BoundedQueryOptions {
   authors?: string[];
@@ -33,13 +33,15 @@ const defaultLogger: QueryLogger = {
 export const MAX_QUERY_LIMIT = 200;
 export const MIN_TIMEOUT_MS = 10;
 export const MAX_TIMEOUT_MS = 30_000;
+/** The shell outbox may return partial results roughly 4s after timeoutMs; keep a safety margin. */
+export const DEFAULT_HARD_TIMEOUT_GRACE_MS = 6000;
 
 export function boundQueryOptions(options: OutboxQueryOptions | undefined, defaults: { limit: number; timeoutMs: number }): BoundedQueryOptions {
   const requestedLimit = options?.limit ?? defaults.limit;
   const limit = Number.isFinite(requestedLimit) ? Math.min(MAX_QUERY_LIMIT, Math.max(1, Math.trunc(requestedLimit))) : defaults.limit;
   const requestedTimeout = options?.timeoutMs ?? defaults.timeoutMs;
   const timeoutMs = Number.isFinite(requestedTimeout) ? Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.trunc(requestedTimeout))) : defaults.timeoutMs;
-  const relays = normalizeRelayUrls(options?.relays ?? [], 10);
+  const relays = publicRelayHints(options?.relays ?? [], 10);
   const authors = (options?.authors ?? []).map((value) => normalizePubkey(value)).filter((value): value is string => Boolean(value));
   const dedupedAuthors = [...new Set(authors)];
   return {
@@ -64,6 +66,7 @@ export interface QueryRunnerOptions {
   cacheTtlMs?: number;
   cacheMaxEntries?: number;
   minTimeoutMs?: number;
+  hardTimeoutGraceMs?: number;
 }
 
 export class QueryRunner {
@@ -72,12 +75,15 @@ export class QueryRunner {
   private readonly now: () => number;
   private readonly cacheTtlMs: number;
   private readonly cacheMaxEntries: number;
+  private readonly hardTimeoutGraceMs: number;
 
   constructor(options: QueryRunnerOptions = {}) {
     this.logger = options.logger ?? defaultLogger;
     this.now = options.now ?? (() => Date.now());
     this.cacheTtlMs = options.cacheTtlMs ?? 30_000;
     this.cacheMaxEntries = options.cacheMaxEntries ?? 64;
+    const grace = options.hardTimeoutGraceMs ?? DEFAULT_HARD_TIMEOUT_GRACE_MS;
+    this.hardTimeoutGraceMs = Number.isFinite(grace) ? Math.min(30_000, Math.max(0, Math.trunc(grace))) : DEFAULT_HARD_TIMEOUT_GRACE_MS;
   }
 
   private pruneCache(): void {
@@ -96,6 +102,40 @@ export class QueryRunner {
     this.cache.clear();
   }
 
+  private async runOnce(
+    filterList: NostrFilter[],
+    bounded: BoundedQueryOptions,
+    operation: string,
+    budget: number
+  ): Promise<QueryOutcome> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const sdkCall = outbox.query(filterList, bounded as OutboxQueryOptions);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`outbox query exceeded hard timeout of ${budget}ms`)), budget);
+      });
+      const response = await Promise.race([sdkCall, timeoutPromise]);
+      const rawEvents = Array.isArray(response?.events) ? response.events.map((item) => item?.event) : [];
+      const { events, rejected } = normalizeEvents(rawEvents);
+      if (rejected > 0) {
+        this.logger.warn(`[nip34-explorer] ${operation} query returned malformed events`, { count: rejected, filters: filterList, options: bounded });
+      }
+      const error = typeof response?.error === "string" && response.error.trim() ? response.error.trim() : undefined;
+      return {
+        ok: !error,
+        events,
+        incomplete: Boolean(response?.incomplete) || Boolean(error),
+        ...(error ? { error } : {}),
+        rejected
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, events: [], incomplete: true, error: message, rejected: 0 };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async query(
     filters: NostrFilter | NostrFilter[],
     options: OutboxQueryOptions,
@@ -111,40 +151,23 @@ export class QueryRunner {
       return { ...cached.outcome, cached: true };
     }
 
-    const budget = bounded.timeoutMs + 100;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const sdkCall = outbox.query(filterList, bounded as OutboxQueryOptions);
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`outbox query exceeded hard timeout of ${budget}ms`)), budget);
-      });
-      const response = await Promise.race([sdkCall, timeoutPromise]);
-      const rawEvents = Array.isArray(response?.events) ? response.events.map((item) => item?.event) : [];
-      const { events, rejected } = normalizeEvents(rawEvents);
-      if (rejected > 0) {
-        this.logger.warn(`[nip34-explorer] ${operation} query returned malformed events`, { count: rejected, filters: filterList, options: bounded });
-      }
-      const error = typeof response?.error === "string" && response.error.trim() ? response.error.trim() : undefined;
-      const outcome: QueryOutcome = {
-        ok: !error,
-        events,
-        incomplete: Boolean(response?.incomplete) || Boolean(error),
-        ...(error ? { error } : {}),
-        rejected
+    const budget = bounded.timeoutMs + this.hardTimeoutGraceMs;
+    let outcome = await this.runOnce(filterList, bounded, operation, budget);
+    if (!outcome.ok && bounded.relays && bounded.relays.length > 0 && outcome.error && /policy denied/i.test(outcome.error)) {
+      this.logger.warn(`[nip34-explorer] ${operation} query relay hints were rejected by policy; retrying without relay hints`, { error: outcome.error, relays: bounded.relays });
+      const retryOptions: BoundedQueryOptions = {
+        ...(bounded.authors ? { authors: bounded.authors } : {}),
+        limit: bounded.limit,
+        timeoutMs: bounded.timeoutMs
       };
-      if (error) {
-        this.logger.error(`[nip34-explorer] ${operation} query failed`, { error, filters: filterList, options: bounded });
-      } else {
-        this.storeCache(key, outcome);
-      }
-      return outcome;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`[nip34-explorer] ${operation} query failed`, { error: message, filters: filterList, options: bounded });
-      return { ok: false, events: [], incomplete: true, error: message, rejected: 0 };
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      outcome = await this.runOnce(filterList, retryOptions, operation, budget);
     }
+    if (outcome.error) {
+      this.logger.error(`[nip34-explorer] ${operation} query failed`, { error: outcome.error, filters: filterList, options: bounded });
+    } else {
+      this.storeCache(key, outcome);
+    }
+    return outcome;
   }
 
   private storeCache(key: string, outcome: QueryOutcome): void {

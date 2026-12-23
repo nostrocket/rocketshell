@@ -4,6 +4,7 @@ import {
   dedupeStrings,
   isHexEventId,
   isHexPubkey,
+  isOpaqueBlob,
   isValidIdentifier,
   normalizeCloneUrl,
   normalizeCommitId,
@@ -102,8 +103,10 @@ export function getRepoName(event: NostrEvent): string {
 
 export function getRepoDescription(event: NostrEvent): string {
   const description = firstTagValue(event, "description");
-  if (description) return description;
-  return event.content.trim();
+  if (description && !isOpaqueBlob(description)) return description;
+  const content = event.content.trim();
+  if (content && !isOpaqueBlob(content)) return content;
+  return "";
 }
 
 export function getRepoCloneUrls(event: NostrEvent): string[] {

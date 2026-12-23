@@ -309,6 +309,52 @@ describe("identity controller", () => {
     expect(logs.warns.some((message) => message.includes("identity public key read failed"))).toBe(true);
     controller.teardown();
   });
+
+  it("reads normalized follows and stops after teardown", async () => {
+    const userA = pk("userA");
+    const followed = pk("followed");
+    let calls = 0;
+    install({
+      outbox: {},
+      identity: {
+        getPublicKey: async () => userA,
+        onChanged: () => ({ close: () => undefined }),
+        getFollows: async () => {
+          calls += 1;
+          return [followed.toUpperCase(), "not-hex", followed, 42];
+        }
+      }
+    });
+    const caps = detectCapabilities((globalThis as Record<string, unknown>).window);
+    const { logger, logs } = makeLogger();
+    const controller = createIdentityController(caps, () => undefined, logger);
+    await controller.ready;
+    expect(await controller.getFollows()).toEqual({ follows: [followed] });
+    expect(calls).toBe(1);
+    controller.teardown();
+    expect(await controller.getFollows()).toEqual({ follows: [] });
+    expect(calls).toBe(1);
+    expect(logs.warns).toEqual([]);
+  });
+
+  it("logs follow read failures without breaking the controller", async () => {
+    const userA = pk("userA");
+    install({
+      outbox: {},
+      identity: {
+        getPublicKey: async () => userA,
+        onChanged: () => ({ close: () => undefined }),
+        getFollows: async () => { throw new Error("follows unavailable"); }
+      }
+    });
+    const caps = detectCapabilities((globalThis as Record<string, unknown>).window);
+    const { logger, logs } = makeLogger();
+    const controller = createIdentityController(caps, () => undefined, logger);
+    await controller.ready;
+    expect(await controller.getFollows()).toEqual({ follows: [], error: "follows unavailable" });
+    expect(logs.warns.some((message) => message.includes("identity follows read failed"))).toBe(true);
+    controller.teardown();
+  });
 });
 
 describe("intent controller", () => {
@@ -416,7 +462,7 @@ describe("external links and avatars", () => {
     const createObjectUrl = () => "blob:mock-avatar";
     expect(await loadAvatarObjectUrl("https://example.com/a.png", { caps, logger, createObjectUrl })).toBe("blob:mock-avatar");
     expect(calls).toEqual(["https://example.com/a.png"]);
-    blob = new Blob([new Uint8Array(512 * 1024 + 1)], { type: "image/png" });
+    blob = new Blob([new Uint8Array(1536 * 1024 + 1)], { type: "image/png" });
     expect(await loadAvatarObjectUrl("https://example.com/big.png", { caps, logger, createObjectUrl })).toBeUndefined();
     blob = new Blob(["<svg></svg>"], { type: "image/svg+xml" });
     expect(await loadAvatarObjectUrl("https://example.com/x.svg", { caps, logger, createObjectUrl })).toBeUndefined();

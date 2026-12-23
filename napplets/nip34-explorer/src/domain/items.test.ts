@@ -8,8 +8,10 @@ import {
   extractPr,
   extractPrUpdate,
   extractRepoItems,
+  itemActivitySummary,
   itemStatus,
   latestCoverNote,
+  prVersions,
   prUpdateApplication,
   isSafeLabel
 } from "./items";
@@ -244,5 +246,88 @@ describe("deletions and threads", () => {
     expect(isSafeLabel("bug")).toBe(true);
     expect(isSafeLabel("bad\u0000label")).toBe(false);
     expect(isSafeLabel("")).toBe(false);
+  });
+});
+
+describe("PR revision diffs and activity summaries", () => {
+  const diffContent = (label: string): string => [
+    "Description",
+    "",
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -1 +1 @@",
+    `-old ${label}`,
+    `+new ${label}`
+  ].join("\n");
+
+  it("extracts PR and update diff text and orders versions chronologically", () => {
+    const prId = hexId("pr-history");
+    const pr = extractPr(event({
+      id: prId,
+      kind: KINDS.PR,
+      pubkey: BOB,
+      created_at: 100,
+      tags: [["a", COORD], ["subject", "History"], ["c", commit("tip-v1")]],
+      content: diffContent("v1")
+    }))!;
+    expect(pr.diffText).toContain("diff --git a/src/a.ts b/src/a.ts");
+    const later = extractPrUpdate(event({
+      kind: KINDS.PR_UPDATE,
+      pubkey: BOB,
+      created_at: 300,
+      tags: [["E", prId], ["c", commit("tip-v3")]],
+      content: diffContent("v3")
+    }))!;
+    const earlier = extractPrUpdate(event({
+      kind: KINDS.PR_UPDATE,
+      pubkey: BOB,
+      created_at: 200,
+      tags: [["E", prId], ["c", commit("tip-v2")]],
+      content: "No diff in this revision"
+    }))!;
+    expect(later.diffText).toContain("v3");
+    expect(earlier.diffText).toBeUndefined();
+    const applied = prUpdateApplication(pr, [later, earlier]);
+    const versions = prVersions(applied);
+    expect(versions.map((version) => version.label)).toEqual([
+      "Version 1 (initial)",
+      `Version 2 (update ${earlier.id.slice(0, 8)})`,
+      `Version 3 (update ${later.id.slice(0, 8)})`
+    ]);
+    expect(versions.map((version) => version.createdAt)).toEqual([100, 200, 300]);
+    expect(versions[0]!.tipCommit).toBe(commit("tip-v1"));
+    expect(versions[2]!.tipCommit).toBe(commit("tip-v3"));
+    expect(versions[2]!.diffText).toContain("v3");
+    expect(versions[1]!.diffText).toBeUndefined();
+  });
+
+  it("summarizes comment counts and latest activity across statuses, covers, threads, and PR updates", () => {
+    const issue = extractIssue(event({
+      kind: KINDS.ISSUE,
+      pubkey: BOB,
+      created_at: 100,
+      tags: [["a", COORD], ["subject", "Activity"]],
+      content: "body"
+    }))!;
+    expect(itemActivitySummary(issue, undefined)).toEqual({ commentCount: 0, lastActivityAt: 100 });
+    const comment = event({ kind: KINDS.COMMENT, pubkey: BOB, created_at: 700, tags: [["E", issue.id], ["e", issue.id]], content: "hi" });
+    const thread = buildThread(issue.id, [comment]);
+    const summary = itemActivitySummary(issue, {
+      statuses: new Map([[issue.id, { status: "closed" as const, label: "Closed", updatedAt: 500, history: [event({ kind: KINDS.STATUS_OPEN, created_at: 450 })], ignored: 0 }]]),
+      covers: new Map([[issue.id, { createdAt: 600, ignored: 0 }]]),
+      threads: new Map([[issue.id, thread]])
+    });
+    expect(summary).toEqual({ commentCount: 1, lastActivityAt: 700 });
+    const pr = extractPr(event({
+      id: hexId("pr-activity"),
+      kind: KINDS.PR,
+      pubkey: BOB,
+      created_at: 100,
+      tags: [["a", COORD], ["subject", "PR"]],
+      content: ""
+    }))!;
+    const update = extractPrUpdate(event({ kind: KINDS.PR_UPDATE, pubkey: BOB, created_at: 900, tags: [["E", pr.id]], content: "Rebased" }))!;
+    expect(itemActivitySummary(prUpdateApplication(pr, [update]), undefined).lastActivityAt).toBe(900);
   });
 });

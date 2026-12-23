@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DIFF_LIMITS, diffStatText, parsePatchDiff } from "./diff";
+import {
+  DEFAULT_DIFF_LIMITS,
+  MAX_WORD_DIFF_CHARS,
+  MAX_WORD_DIFF_TOKENS,
+  compareDiffSummaries,
+  diffHunkRows,
+  diffStatText,
+  diffWordSegments,
+  parsePatchDiff
+} from "./diff";
 
 const multiFileDiff = [
   "diff --git a/src/a.ts b/src/a.ts",
@@ -100,5 +109,97 @@ describe("parsePatchDiff", () => {
     expect(badHunk.files[0]?.hunks).toEqual([]);
     expect(badHunk.warnings.some((warning) => warning.includes("malformed hunk header"))).toBe(true);
     expect(DEFAULT_DIFF_LIMITS.maxFiles).toBe(50);
+  });
+
+  it("classifies added, deleted, renamed, binary, and modified file statuses", () => {
+    const summary = parsePatchDiff(multiFileDiff);
+    expect(summary.files.map((file) => file.status)).toEqual(["modified", "binary", "added"]);
+    const extra = parsePatchDiff([
+      "diff --git a/old.txt b/old.txt",
+      "deleted file mode 100644",
+      "--- a/old.txt",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-gone",
+      "diff --git a/from.txt b/to.txt",
+      "similarity index 90%",
+      "rename from from.txt",
+      "rename to to.txt"
+    ].join("\n"));
+    expect(extra.files.map((file) => file.status)).toEqual(["deleted", "renamed"]);
+  });
+});
+
+describe("diff view helpers", () => {
+  it("assigns old and new line numbers to hunk rows", () => {
+    const summary = parsePatchDiff([
+      "diff --git a/f.txt b/f.txt",
+      "--- a/f.txt",
+      "+++ b/f.txt",
+      "@@ -5,2 +10,2 @@",
+      " ctx",
+      "-old",
+      "+new"
+    ].join("\n"));
+    const rows = diffHunkRows(summary.files[0]!.hunks[0]!);
+    expect(rows).toEqual([
+      { kind: "context", text: "ctx", oldLine: 5, newLine: 10 },
+      { kind: "del", text: "old", oldLine: 6 },
+      { kind: "add", text: "new", newLine: 11 }
+    ]);
+  });
+
+  it("computes bounded word diffs and falls back for identical or oversized lines", () => {
+    expect(diffWordSegments("same", "same")).toBeUndefined();
+    const wordDiff = diffWordSegments("const y = 2;", "const y = 3;");
+    expect(wordDiff?.before.some((segment) => segment.changed && segment.text.includes("2"))).toBe(true);
+    expect(wordDiff?.after.some((segment) => segment.changed && segment.text.includes("3"))).toBe(true);
+    for (const segments of [wordDiff!.before, wordDiff!.after]) {
+      for (let i = 1; i < segments.length; i += 1) {
+        expect(segments[i]!.changed).not.toBe(segments[i - 1]!.changed);
+      }
+    }
+    expect(diffWordSegments("a".repeat(MAX_WORD_DIFF_CHARS + 1), "b")).toBeUndefined();
+    const manyTokens = Array.from({ length: MAX_WORD_DIFF_TOKENS }, () => "a").join(" ");
+    expect(diffWordSegments(manyTokens, `${manyTokens} z`)).toBeUndefined();
+  });
+
+  it("compares parsed summaries by added, removed, and changed files", () => {
+    const previous = parsePatchDiff([
+      "diff --git a/keep.txt b/keep.txt",
+      "--- a/keep.txt",
+      "+++ b/keep.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "diff --git a/gone.txt b/gone.txt",
+      "--- a/gone.txt",
+      "+++ b/gone.txt",
+      "@@ -1 +1 @@",
+      "-gone",
+      "+still"
+    ].join("\n"));
+    const next = parsePatchDiff([
+      "diff --git a/keep.txt b/keep.txt",
+      "--- a/keep.txt",
+      "+++ b/keep.txt",
+      "@@ -1,2 +1,2 @@",
+      "-old",
+      "-extra",
+      "+new",
+      "+added",
+      "diff --git a/added.txt b/added.txt",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/added.txt",
+      "@@ -0,0 +1 @@",
+      "+fresh"
+    ].join("\n"));
+    const comparison = compareDiffSummaries(previous, next);
+    expect(comparison.addedFiles).toEqual(["added.txt"]);
+    expect(comparison.removedFiles).toEqual(["gone.txt"]);
+    expect(comparison.changedFiles).toEqual([{ file: "keep.txt", additionsDelta: 1, deletionsDelta: 1 }]);
+    expect(comparison.additionsDelta).toBe(1);
+    expect(comparison.deletionsDelta).toBe(0);
   });
 });

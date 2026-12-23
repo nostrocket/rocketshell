@@ -55,6 +55,10 @@ export interface PatchItem extends ItemBase {
 export interface PrItem extends ItemBase {
   type: "pr";
   kind: typeof KINDS.PR;
+  diffText?: string;
+  /** Initial revision metadata preserved before update events override the latest tip. */
+  initialTipCommit?: string;
+  initialMergeBase?: string;
   tipCommit?: string;
   mergeBase?: string;
   targetBranch?: string;
@@ -73,6 +77,7 @@ export interface PrUpdate {
   mergeBase?: string;
   cloneUrls: string[];
   content: string;
+  diffText?: string;
 }
 
 export type RepoItem = IssueItem | PatchItem | PrItem;
@@ -150,6 +155,7 @@ export function extractPr(event: NostrEvent): PrItem | undefined {
     if (valid && !cloneUrls.includes(valid)) cloneUrls.push(valid);
   }
   const rootPatchIds = tagValues(event, "e").filter((value) => /^[0-9a-f]{64}$/i.test(value));
+  const diffText = getPatchDiffText(event.content);
   return {
     id: event.id,
     pubkey: event.pubkey.toLowerCase(),
@@ -161,6 +167,7 @@ export function extractPr(event: NostrEvent): PrItem | undefined {
     content: event.content,
     labels: getLabels(event),
     recipients: getRepoRecipientPubkeys(event),
+    ...(diffText ? { diffText } : {}),
     ...(tipCommit ? { tipCommit } : {}),
     ...(mergeBase ? { mergeBase } : {}),
     ...(targetBranch ? { targetBranch } : {}),
@@ -191,6 +198,7 @@ export function extractPrUpdate(event: NostrEvent): PrUpdate | undefined {
     const valid = normalizeCloneUrl(value);
     if (valid && !cloneUrls.includes(valid)) cloneUrls.push(valid);
   }
+  const diffText = getPatchDiffText(event.content);
   return {
     id: event.id,
     pubkey: event.pubkey.toLowerCase(),
@@ -199,7 +207,8 @@ export function extractPrUpdate(event: NostrEvent): PrUpdate | undefined {
     ...(tipCommit ? { tipCommit } : {}),
     ...(mergeBase ? { mergeBase } : {}),
     cloneUrls,
-    content: event.content
+    content: event.content,
+    ...(diffText ? { diffText } : {})
   };
 }
 
@@ -268,6 +277,8 @@ export function prUpdateApplication(pr: PrItem, updates: readonly PrUpdate[]): P
     .filter((update) => update.rootPrId === pr.id)
     .sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id)));
   if (relevant.length === 0) return { ...pr, updates: [] };
+  const initialTipCommit = pr.initialTipCommit ?? pr.tipCommit;
+  const initialMergeBase = pr.initialMergeBase ?? pr.mergeBase;
   let tipCommit = pr.tipCommit;
   let mergeBase = pr.mergeBase;
   const cloneUrls = [...pr.cloneUrls];
@@ -278,11 +289,52 @@ export function prUpdateApplication(pr: PrItem, updates: readonly PrUpdate[]): P
   }
   return {
     ...pr,
+    ...(initialTipCommit ? { initialTipCommit } : {}),
+    ...(initialMergeBase ? { initialMergeBase } : {}),
     ...(tipCommit ? { tipCommit } : {}),
     ...(mergeBase ? { mergeBase } : {}),
     cloneUrls,
     updates: relevant
   };
+}
+
+export interface PrVersion {
+  index: number;
+  label: string;
+  id: string;
+  createdAt: number;
+  kind: "initial" | "update";
+  tipCommit?: string;
+  mergeBase?: string;
+  diffText?: string;
+}
+
+/** Ordered PR revisions (initial kind 1618 plus kind 1619 updates) for the diff timeline. */
+export function prVersions(pr: PrItem): PrVersion[] {
+  const updates = [...pr.updates].sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id)));
+  const versions: PrVersion[] = [{
+    index: 1,
+    label: "Version 1 (initial)",
+    id: pr.id,
+    createdAt: pr.createdAt,
+    kind: "initial",
+    ...(pr.initialTipCommit ?? pr.tipCommit ? { tipCommit: pr.initialTipCommit ?? pr.tipCommit } : {}),
+    ...(pr.initialMergeBase ?? pr.mergeBase ? { mergeBase: pr.initialMergeBase ?? pr.mergeBase } : {}),
+    ...(pr.diffText ? { diffText: pr.diffText } : {})
+  }];
+  for (const update of updates) {
+    versions.push({
+      index: versions.length + 1,
+      label: `Version ${versions.length + 1} (update ${update.id.slice(0, 8)})`,
+      id: update.id,
+      createdAt: update.createdAt,
+      kind: "update",
+      ...(update.tipCommit ? { tipCommit: update.tipCommit } : {}),
+      ...(update.mergeBase ? { mergeBase: update.mergeBase } : {}),
+      ...(update.diffText ? { diffText: update.diffText } : {})
+    });
+  }
+  return versions;
 }
 
 export type ItemStatusValue = "open" | "resolved" | "closed" | "draft" | "unspecified";
@@ -625,6 +677,39 @@ export function extractRepoListItemLauncher(event: NostrEvent): { coordinate: st
 
 export function isSafeLabel(label: string): boolean {
   return label.length > 0 && label.length <= 64 && !/[\u0000-\u001f\u007f]/.test(label);
+}
+
+export interface ItemActivitySource {
+  statuses?: ReadonlyMap<string, ItemStatusResult>;
+  covers?: ReadonlyMap<string, CoverNoteResult>;
+  threads?: ReadonlyMap<string, ThreadResult>;
+}
+
+export interface ItemActivitySummary {
+  commentCount: number;
+  lastActivityAt: number;
+}
+
+/** Derive row metadata (comment count and latest activity) from loaded items and activity. */
+export function itemActivitySummary(item: RepoItem, activity: ItemActivitySource | undefined): ItemActivitySummary {
+  let lastActivityAt = item.createdAt;
+  let commentCount = 0;
+  if (activity) {
+    const status = activity.statuses?.get(item.id);
+    if (status?.updatedAt !== undefined) lastActivityAt = Math.max(lastActivityAt, status.updatedAt);
+    for (const event of status?.history ?? []) lastActivityAt = Math.max(lastActivityAt, event.created_at);
+    const cover = activity.covers?.get(item.id);
+    if (cover?.createdAt !== undefined) lastActivityAt = Math.max(lastActivityAt, cover.createdAt);
+    const thread = activity.threads?.get(item.id);
+    if (thread) {
+      commentCount = thread.total;
+      for (const node of thread.all) lastActivityAt = Math.max(lastActivityAt, node.createdAt);
+    }
+  }
+  if (item.type === "pr") {
+    for (const update of item.updates) lastActivityAt = Math.max(lastActivityAt, update.createdAt);
+  }
+  return { commentCount, lastActivityAt };
 }
 
 export type { RepoCoordinate };

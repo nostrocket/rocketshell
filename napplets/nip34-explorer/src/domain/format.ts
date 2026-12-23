@@ -155,6 +155,106 @@ export function normalizeRelayUrls(values: readonly unknown[], cap = 10): string
   return result;
 }
 
+function parseIpv4Host(hostname: string): number[] | null {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return null;
+  const bytes: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const value = Number(part);
+    if (value > 255) return null;
+    bytes.push(value);
+  }
+  return bytes;
+}
+
+function isPrivateIpv4(bytes: readonly number[]): boolean {
+  const [a = 0, b = 0] = bytes;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19 || b === 51 || b === 100 || b === 101 || b === 102)) return true;
+  if (a === 203 && b === 0) return true;
+  return a >= 224;
+}
+
+function isBlockedHintHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "metadata.google.internal" || host === "metadata.goog") return true;
+  // Literal IPv6 hosts are not expected for public relay hints; defer them to shell routing.
+  if (host.includes(":")) return true;
+  const ipv4 = parseIpv4Host(host);
+  if (ipv4) return isPrivateIpv4(ipv4);
+  return false;
+}
+
+/** Return a relay hint only when the shell's strict explicit-relay policy can accept it. */
+export function publicRelayHint(value: unknown): string | undefined {
+  const valid = validateRelayUrl(value);
+  if (!valid) return undefined;
+  try {
+    const url = new URL(valid);
+    if (url.protocol !== "wss:") return undefined;
+    if (url.username || url.password || url.hash) return undefined;
+    if (isBlockedHintHost(url.hostname)) return undefined;
+    return valid;
+  } catch {
+    return undefined;
+  }
+}
+
+export function publicRelayHints(values: readonly unknown[], cap = 10): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const valid = publicRelayHint(value);
+    if (!valid) continue;
+    let key = valid;
+    try { key = new URL(valid).href; } catch { /* keep raw key */ }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(valid);
+    if (result.length >= cap) break;
+  }
+  return result;
+}
+
+/** Long unbroken encoded payloads (base64/hex-like blobs) are not human-readable descriptions. */
+export function isOpaqueBlob(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < 120) return false;
+  if (/\s/.test(trimmed)) return false;
+  return /^[A-Za-z0-9+/=_-]+$/.test(trimmed);
+}
+
+/** Identifiers that are opaque hashes rather than human-chosen repository names. */
+export function isOpaqueIdentifier(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^[0-9a-f]{40,}$/i.test(trimmed)) return true;
+  return isOpaqueBlob(trimmed);
+}
+
+export function displayRepoName(name: string, identifier: string): string {
+  const trimmedName = name.trim();
+  if (trimmedName && !isOpaqueIdentifier(trimmedName) && trimmedName !== identifier) return trimmedName;
+  const trimmedIdentifier = identifier.trim();
+  if (trimmedIdentifier && !isOpaqueIdentifier(trimmedIdentifier)) return trimmedIdentifier;
+  return "Unnamed repository";
+}
+
+export function shortIdentifier(value: string, max = 32): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= max) return trimmed;
+  const head = Math.max(8, max - 10);
+  return `${trimmed.slice(0, head)}…${trimmed.slice(-6)}`;
+}
+
 export interface RepoCoordinate {
   kind: 30617;
   pubkey: string;
@@ -276,6 +376,53 @@ function decodeUtf8(bytes: number[]): string | null {
   } catch {
     return null;
   }
+}
+
+function bech32Encode(hrp: string, words: number[]): string {
+  const values = [...bech32HrpExpand(hrp), ...words, 0, 0, 0, 0, 0, 0];
+  const mod = bech32Polymod(values) ^ 1;
+  const checksum: number[] = [];
+  for (let i = 0; i < 6; i += 1) checksum.push((mod >>> (5 * (5 - i))) & 31);
+  return `${hrp}1${[...words, ...checksum].map((word) => BECH32_CHARSET[word]).join("")}`;
+}
+
+function hexToByteArray(hex: string): number[] | null {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
+  const bytes: number[] = [];
+  for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
+  return bytes;
+}
+
+function utf8ToBytes(text: string): number[] | null {
+  try {
+    return [...new TextEncoder().encode(text)];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encode a kind 30617 repository coordinate as a NIP-19 naddr (identifier, author,
+ * kind TLV entries; no relay hints). Returns undefined for invalid inputs.
+ */
+export function encodeRepoNaddr(pubkey: string, identifier: string): string | undefined {
+  if (!isHexPubkey(pubkey) || !isValidIdentifier(identifier)) return undefined;
+  const identifierBytes = utf8ToBytes(identifier);
+  const pubkeyBytes = hexToByteArray(pubkey);
+  if (!identifierBytes || !pubkeyBytes) return undefined;
+  const payload: number[] = [];
+  payload.push(0, identifierBytes.length, ...identifierBytes);
+  payload.push(2, 32, ...pubkeyBytes);
+  payload.push(3, 4, (KINDS.REPO >>> 24) & 255, (KINDS.REPO >>> 16) & 255, (KINDS.REPO >>> 8) & 255, KINDS.REPO & 255);
+  const words = convertBits(payload, 8, 5, true);
+  if (!words) return undefined;
+  return bech32Encode("naddr", words);
+}
+
+export function naddrFromCoordinate(coordinate: string): string | undefined {
+  const parsed = parseRepoCoordinate(coordinate);
+  if (!parsed) return undefined;
+  return encodeRepoNaddr(parsed.pubkey, parsed.identifier);
 }
 
 export type NaddrDecodeResult =

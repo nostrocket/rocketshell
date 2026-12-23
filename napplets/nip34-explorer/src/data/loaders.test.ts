@@ -225,17 +225,42 @@ describe("QueryRunner", () => {
     installRuntime(outbox);
     const { logger, errors } = makeLogger();
     const runner = new QueryRunner({ logger, cacheTtlMs: 1000, now: () => 5000 });
-    const bounded = boundQueryOptions({ limit: 99999, timeoutMs: 1, authors: [ALICE.toUpperCase(), "bad"], relays: ["wss://ok.example", "http://bad.example", "wss://ok.example"] }, { limit: 50, timeoutMs: 8000 });
+    const bounded = boundQueryOptions({ limit: 99999, timeoutMs: 1, authors: [ALICE.toUpperCase(), "bad"], relays: ["wss://ok.example", "http://bad.example", "ws://insecure.example", "wss://192.168.1.20/ws", "wss://ok.example"] }, { limit: 50, timeoutMs: 8000 });
     expect(bounded).toEqual({ authors: [ALICE], relays: ["wss://ok.example"], limit: 200, timeoutMs: 10 });
-    const outcome = await runner.query([{ kinds: [KINDS.ISSUE], "#a": [BOB_COORD] }], { limit: 99999, timeoutMs: 999999, relays: ["ws://ok.example"] }, { limit: 50, timeoutMs: 8000 }, "test issues");
+    expect(boundQueryOptions({ relays: ["ws://insecure.example", "wss://localhost"], limit: 10, timeoutMs: 100 }, { limit: 10, timeoutMs: 100 })).toEqual({ limit: 10, timeoutMs: 100 });
+    const outcome = await runner.query([{ kinds: [KINDS.ISSUE], "#a": [BOB_COORD] }], { limit: 99999, timeoutMs: 999999, relays: ["wss://ok.example", "ws://insecure.example"] }, { limit: 50, timeoutMs: 8000 }, "test issues");
     expect(outcome.ok).toBe(true);
     expect(outcome.events).toHaveLength(1);
-    expect(outbox.queryCalls[0]?.options).toMatchObject({ limit: 200, timeoutMs: 30000, relays: ["ws://ok.example"] });
+    expect(outbox.queryCalls[0]?.options).toMatchObject({ limit: 200, timeoutMs: 30000, relays: ["wss://ok.example"] });
     expect(outcome.cached).toBeUndefined();
-    const second = await runner.query([{ kinds: [KINDS.ISSUE], "#a": [BOB_COORD] }], { limit: 99999, timeoutMs: 999999, relays: ["ws://ok.example"] }, { limit: 50, timeoutMs: 8000 }, "test issues");
+    const second = await runner.query([{ kinds: [KINDS.ISSUE], "#a": [BOB_COORD] }], { limit: 99999, timeoutMs: 999999, relays: ["wss://ok.example", "ws://insecure.example"] }, { limit: 50, timeoutMs: 8000 }, "test issues");
     expect(second.cached).toBe(true);
     expect(outbox.queryCalls).toHaveLength(1);
     expect(errors).toEqual([]);
+  });
+
+  it("retries a policy-denied relay-hinted query once without relay hints", async () => {
+    const fixedIssue: NostrEvent = { id: "a".repeat(64), pubkey: ALICE, created_at: 1000, kind: KINDS.ISSUE, tags: [["a", BOB_COORD]], content: "hinted" };
+    const outbox = createOutboxMock([fixedIssue], {
+      fail: (_filters, options) => (Array.isArray(options.relays) && options.relays.length > 0 ? "policy denied: relay hints rejected" : undefined)
+    });
+    installRuntime(outbox);
+    const { logger, errors, warns } = makeLogger();
+    const runner = new QueryRunner({ logger });
+    const outcome = await runner.query([{ kinds: [KINDS.ISSUE] }], { limit: 10, timeoutMs: 1000, relays: ["wss://ok.example"] }, { limit: 10, timeoutMs: 1000 }, "relay hinted query");
+    expect(outcome.ok).toBe(true);
+    expect(outcome.events).toHaveLength(1);
+    expect(outbox.queryCalls).toHaveLength(2);
+    expect(outbox.queryCalls[0]?.options).toMatchObject({ relays: ["wss://ok.example"] });
+    expect(outbox.queryCalls[1]?.options.relays).toBeUndefined();
+    expect(warns.some((message) => message.includes("retrying without relay hints"))).toBe(true);
+    expect(errors).toEqual([]);
+
+    const nonPolicy = createOutboxMock([], { fail: () => "relay error" });
+    installRuntime(nonPolicy);
+    const failed = await new QueryRunner({ logger }).query([{ kinds: [KINDS.PATCH] }], { limit: 10, timeoutMs: 1000, relays: ["wss://ok.example"] }, { limit: 10, timeoutMs: 1000 }, "relay hinted query");
+    expect(failed.ok).toBe(false);
+    expect(nonPolicy.queryCalls).toHaveLength(1);
   });
 
   it("returns errors for failed responses, thrown calls, malformed events, and hard timeouts", async () => {
@@ -261,10 +286,18 @@ describe("QueryRunner", () => {
     expect(malformed).toMatchObject({ ok: true, events: [], rejected: 1 });
     expect(warns.some((message) => message.includes("malformed events"))).toBe(true);
 
+    const partialIssue: NostrEvent = { id: "c".repeat(64), pubkey: ALICE, created_at: 1000, kind: KINDS.ISSUE, tags: [["a", BOB_COORD]], content: "partial" };
+    const partialOutbox = createOutboxMock([]);
+    partialOutbox.query = async () => ({ events: [{ event: partialIssue }], incomplete: true });
+    installRuntime(partialOutbox);
+    const partial = await new QueryRunner({ logger, hardTimeoutGraceMs: 50 }).query({ kinds: [KINDS.ISSUE] }, { limit: 10, timeoutMs: 10 }, { limit: 10, timeoutMs: 10 }, "partial query");
+    expect(partial).toMatchObject({ ok: true, incomplete: true });
+    expect(partial.events).toHaveLength(1);
+
     const hangingOutbox = createOutboxMock([], { hang: true });
     installRuntime(hangingOutbox);
     const started = Date.now();
-    const timedOut = await runner.query({ kinds: [KINDS.ISSUE] }, { limit: 10, timeoutMs: 10 }, { limit: 10, timeoutMs: 10 }, "slow query");
+    const timedOut = await new QueryRunner({ logger, hardTimeoutGraceMs: 50 }).query({ kinds: [KINDS.ISSUE] }, { limit: 10, timeoutMs: 10 }, { limit: 10, timeoutMs: 10 }, "slow query");
     expect(timedOut.ok).toBe(false);
     expect(timedOut.error).toContain("hard timeout");
     expect(Date.now() - started).toBeLessThan(2000);
@@ -412,7 +445,7 @@ describe("repo list loader", () => {
     const result = await loadRepoList(runner, { viewerPubkey: CAROL, pins: [pinMissing, alphaCoord] });
     expect(result.errors).toEqual([]);
     expect(result.items.map((item) => item.identifier)).toEqual(["alpha", "missing"]);
-    expect(result.items[0]?.sources).toEqual(["pinned", "10018"]);
+    expect(result.items[0]?.sources).toEqual(["pinned", "10018", "discovered"]);
     expect(result.items[1]?.sources).toEqual(["pinned"]);
     expect(result.items).toHaveLength(2);
     expect(result.notices.some((notice) => notice.code === "repo-deleted")).toBe(true);
@@ -424,6 +457,12 @@ describe("repo list loader", () => {
     expect(announceCall.options).toMatchObject({ limit: 3, timeoutMs: 8000 });
     expect(announceCall.options.authors).toEqual(expect.arrayContaining([ALICE, BOB]));
     expect(announceCall.filters.some((f) => (f as Record<string, unknown>)["#d"] && ((f as Record<string, unknown>)["#d"] as string[])[0] === "missing")).toBe(true);
+    const browseCall = outbox.queryCalls.find((call) => {
+      const first = call.filters[0] as Record<string, unknown>;
+      return call.filters.length === 1 && Array.isArray(first.kinds) && (first.kinds as number[]).includes(KINDS.REPO) && !first.authors && !first["#d"];
+    });
+    expect(browseCall?.filters).toEqual([{ kinds: [KINDS.REPO], limit: 100 }]);
+    expect(browseCall?.options).toMatchObject({ limit: 100, timeoutMs: 8000 });
   });
 
   it("reports follow-list failure and searches identifiers defensively", async () => {
@@ -439,7 +478,8 @@ describe("repo list loader", () => {
     const { logger } = makeLogger();
     const runner = new QueryRunner({ logger });
     const result = await loadRepoList(runner, { viewerPubkey: CAROL, pins: [] });
-    expect(result.items).toEqual([]);
+    expect(result.items.map((item) => item.identifier)).toEqual(["alpha"]);
+    expect(result.items[0]?.sources).toEqual(["discovered"]);
     expect(result.errors.some((error) => error.pane === "follow-list")).toBe(true);
 
     const searchBad = await searchReposByIdentifier(runner, "bad identifier");
@@ -450,6 +490,44 @@ describe("repo list loader", () => {
     expect(search.items[0]?.sources).toEqual(["searched"]);
     const naddr = encodeNaddr({ kind: 30617, pubkey: ALICE, identifier: "alpha" });
     expect(naddr.startsWith("naddr1")).toBe(true);
+  });
+
+  it("browses authorless announcements without identity and keeps multiple repos per author", async () => {
+    const first = event({ kind: KINDS.REPO, pubkey: ALICE, created_at: 1000, tags: [["d", "one"], ["name", "One"]], content: "" });
+    const second = event({ kind: KINDS.REPO, pubkey: ALICE, created_at: 1000, tags: [["d", "two"], ["name", "Two"]], content: "" });
+    const older = event({ kind: KINDS.REPO, pubkey: ALICE, created_at: 900, tags: [["d", "one"], ["name", "Old One"]], content: "" });
+    const outbox = createOutboxMock([first, second, older]);
+    installRuntime(outbox);
+    const { logger } = makeLogger();
+    const runner = new QueryRunner({ logger });
+    const result = await loadRepoList(runner, { viewerPubkey: "", pins: [] });
+    expect(result.errors).toEqual([]);
+    expect(result.items.map((item) => item.identifier)).toEqual(["one", "two"]);
+    expect(result.items.map((item) => item.name)).toEqual(["One", "Two"]);
+    expect(result.items.every((item) => item.sources.includes("discovered"))).toBe(true);
+    expect(result.items.every((item) => !item.sources.includes("10018"))).toBe(true);
+    expect(outbox.queryCalls.some((call) => call.filters.some((f) => ((f as Record<string, unknown>).kinds as number[])?.includes(KINDS.GIT_REPOS)))).toBe(false);
+    expect(outbox.queryCalls[0]?.filters).toEqual([{ kinds: [KINDS.REPO], limit: 100 }]);
+    expect(outbox.queryCalls[0]?.options).not.toHaveProperty("authors");
+  });
+
+  it("reports browse failures and still exposes search and placeholder pins", async () => {
+    const outbox = createOutboxMock([], {
+      fail: (filters) => {
+        const first = filters[0] as Record<string, unknown>;
+        const kinds = Array.isArray(first?.kinds) ? (first.kinds as number[]) : [];
+        if (kinds.includes(KINDS.REPO) && !first.authors && !first["#d"]) return "browse relay unavailable";
+        return undefined;
+      }
+    });
+    installRuntime(outbox);
+    const { logger } = makeLogger();
+    const runner = new QueryRunner({ logger });
+    const missing = "30617:" + BOB + ":missing";
+    const result = await loadRepoList(runner, { viewerPubkey: "", pins: [missing] });
+    expect(result.items.map((item) => item.identifier)).toEqual(["missing"]);
+    expect(result.items[0]?.sources).toEqual(["pinned"]);
+    expect(result.errors.some((error) => error.operation === "repository browse query")).toBe(true);
   });
 });
 
@@ -541,7 +619,7 @@ describe("live subscriptions", () => {
       maintainers: [ALICE, BOB],
       itemIds: [hexId("item-1")],
       announcementIds: [hexId("ann-1")],
-      relays: ["wss://r1.example", "bad-relay"],
+      relays: ["wss://r1.example", "bad-relay", "ws://insecure.example"],
       limit: 77,
       onEvent: (eventObj) => received.push(eventObj),
       onClosed: (reason) => closedReasons.push(reason),
@@ -608,7 +686,7 @@ describe("profiles loader", () => {
       expect(resourceCalls).toEqual(["https://img.example/a.png"]);
       expect(warns.some((message) => message.includes("malformed author profile"))).toBe(true);
       expect(outbox.queryCalls[0]?.filters).toEqual([{ kinds: [0], authors: [ALICE, BOB] }]);
-      expect(outbox.queryCalls[0]?.options).toMatchObject({ authors: [ALICE, BOB], limit: 2, timeoutMs: 6000 });
+      expect(outbox.queryCalls[0]?.options).toMatchObject({ authors: [ALICE, BOB], limit: 2, timeoutMs: 2000 });
       session.teardown();
       expect(revoked).toEqual(["blob:avatar-a"]);
     } finally {
@@ -617,17 +695,63 @@ describe("profiles loader", () => {
     }
   });
 
-  it("skips profile queries without resource and reports query failures", async () => {
-    const outbox = createOutboxMock([], { fail: () => "profile relay down" });
+  it("publishes names before avatars, dedupes shared pictures, and falls back through profile names", async () => {
+    const aliceProfile = event({ kind: 0, pubkey: ALICE, created_at: 200, tags: [], content: JSON.stringify({ name: "Alice", picture: "https://img.example/shared.png" }) });
+    const bobProfile = event({ kind: 0, pubkey: BOB, created_at: 200, tags: [], content: JSON.stringify({ display_name: "  ", name: "Bob", nip05: "bob@example.com", picture: "https://img.example/shared.png" }) });
+    const carolProfile = event({ kind: 0, pubkey: CAROL, created_at: 200, tags: [], content: JSON.stringify({ nip05: "carol@example.com" }) });
+    const outbox = createOutboxMock([aliceProfile, bobProfile, carolProfile]);
+    const resourceCalls: string[] = [];
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = () => "blob:shared";
+    URL.revokeObjectURL = () => undefined;
+    try {
+      installRuntime(outbox, {
+        resource: {
+          bytes: async (url: string) => {
+            resourceCalls.push(url);
+            return new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+          }
+        }
+      });
+      const caps = detectCapabilities((globalThis as Record<string, unknown>).window);
+      const { logger } = makeLogger();
+      const session = new ExplorerSession({ logger });
+      const runner = new QueryRunner({ logger });
+      const partials: Array<ReadonlyMap<string, { name?: string; avatarUrl?: string }>> = [];
+      const result = await loadAuthorProfiles(runner, [ALICE, BOB, CAROL], caps, logger, session, {
+        onPartial: (profiles) => { partials.push(profiles); }
+      });
+      expect(partials[0]?.get(ALICE)).toEqual({ name: "Alice" });
+      expect(partials[0]?.get(ALICE)?.avatarUrl).toBeUndefined();
+      expect(partials[0]?.get(BOB)).toEqual({ name: "Bob" });
+      expect(partials[0]?.get(CAROL)).toEqual({ name: "carol@example.com" });
+      expect(partials.length).toBeGreaterThanOrEqual(2);
+      expect(partials[partials.length - 1]?.get(ALICE)).toEqual({ name: "Alice", avatarUrl: "blob:shared" });
+      expect(resourceCalls).toEqual(["https://img.example/shared.png"]);
+      expect(result.profiles.get(ALICE)).toEqual({ name: "Alice", avatarUrl: "blob:shared" });
+      expect(result.profiles.get(BOB)).toEqual({ name: "Bob", avatarUrl: "blob:shared" });
+      expect(result.profiles.get(CAROL)).toEqual({ name: "carol@example.com" });
+      session.teardown();
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it("loads profile names without resource and reports query failures", async () => {
+    const nameOnlyProfile = event({ kind: 0, pubkey: ALICE, content: JSON.stringify({ name: "Alice", picture: "https://img.example/a.png" }) });
+    const outbox = createOutboxMock([nameOnlyProfile]);
     const capsNoResource = installRuntime(outbox);
     const { logger } = makeLogger();
     const session = new ExplorerSession({ logger });
     const runner = new QueryRunner({ logger });
-    const skipped = await loadAuthorProfiles(runner, [ALICE], capsNoResource, logger, session);
-    expect(skipped.profiles.size).toBe(0);
-    expect(outbox.queryCalls).toHaveLength(0);
-    const capsWithResource = installRuntime(createOutboxMock([], { fail: () => "profile relay down" }), { resource: { bytes: async () => new Blob([]) } });
-    const failed = await loadAuthorProfiles(runner, [ALICE], capsWithResource, logger, session);
+    const namesOnly = await loadAuthorProfiles(runner, [ALICE], capsNoResource, logger, session);
+    expect(namesOnly.profiles.get(ALICE)).toEqual({ name: "Alice" });
+    expect(outbox.queryCalls).toHaveLength(1);
+    const failedOutbox = createOutboxMock([], { fail: () => "profile relay down" });
+    const capsWithResource = installRuntime(failedOutbox, { resource: { bytes: async () => new Blob([]) } });
+    const failed = await loadAuthorProfiles(new QueryRunner({ logger }), [ALICE], capsWithResource, logger, session);
     expect(failed.profiles.size).toBe(0);
     expect(failed.error).toBe("profile relay down");
     session.teardown();
