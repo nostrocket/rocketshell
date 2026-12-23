@@ -43,6 +43,35 @@ const virtualUrlIdentity = (virtualUrl: string | null): { catalogId: string; art
   return { catalogId: match[1], artifactHash: match[2] };
 };
 
+const primaryModifier = async (page: Page): Promise<string> =>
+  /mac/i.test(await page.evaluate(() => navigator.userAgent)) ? "Meta" : "Control";
+
+const closeFixtureWindow = async (page: Page): Promise<void> => {
+  await expect(page.locator('iframe[title="platform-fixture"]')).toHaveCount(1);
+  await page.getByRole("button", { name: "Close Platform Fixture" }).click();
+  await expect(page.locator('iframe[title="platform-fixture"]')).toHaveCount(0);
+};
+
+const openPreferences = async (page: Page): Promise<void> => {
+  const profile = page.locator("#profile-menu-trigger");
+  if (await page.locator("#account-popover").isHidden()) {
+    if ((await page.locator("#profile-menu-label").textContent())?.trim() === "Not connected") {
+      await profile.click();
+      await expect(page.locator("#profile-menu-label")).not.toHaveText("Not connected");
+    }
+    await profile.click();
+  }
+  await expect(page.locator("#account-popover")).toBeVisible();
+  await page.getByRole("button", { name: "Preferences" }).click();
+  await expect(page.locator("#settings-panel")).toBeVisible();
+};
+
+const windowLayout = async (page: Page, iframeTitle: string) => page.locator(`.napplet-window:has(iframe[title="${iframeTitle}"])`).evaluate((element) => ({
+  column: (element as HTMLElement).style.gridColumn,
+  row: (element as HTMLElement).style.gridRow,
+  hidden: (element as HTMLElement).hidden
+}));
+
 test("starts under repository subpath and gains service-worker control", async ({ page }) => {
   await page.goto("./");
   await expect(page).toHaveTitle("Rocketshell");
@@ -871,7 +900,7 @@ test("menu actions reuse and reveal widgets across workspaces", async ({ page })
   await page.goto("./");
   await expect(page.locator("#status")).toBeHidden();
 
-  const newRocket = page.getByRole("button", { name: "New Rocket" });
+  const newRocket = page.locator("#new-rocket-trigger");
   await newRocket.click();
   await expect(page.locator('iframe[title="create-rocket"]')).toHaveCount(1);
   await newRocket.click();
@@ -981,7 +1010,9 @@ test("menu bar exposes account and Spotlight controls", async ({ page }) => {
   await expect(page.locator("#profile-menu-label")).toHaveText("ephemeral");
   await profile.click();
   await expect(page.locator("#account-popover")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Profile (coming soon)" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Profile (coming soon)" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Preferences" })).toBeVisible();
+  await expect(page.locator("#identity-kind-detail")).toContainText("Ephemeral");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.locator("#account-popover")).toBeHidden();
@@ -1181,4 +1212,406 @@ test("animates Napplet window open and close and respects reduced motion", async
   await page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])').locator(".napplet-window-close").click();
   expect(await page.locator('iframe[title="navigate-problem-tree"]').count()).toBe(0);
   expect(await page.evaluate(() => (window as unknown as { __windowMotionSeen: { closing: boolean } }).__windowMotionSeen.closing)).toBe(false);
+});
+
+const focusShell = (page: Page): Promise<void> => page.evaluate(() => {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) active.blur();
+  const target = document.querySelector<HTMLElement>("#profile-menu-trigger");
+  target?.focus();
+});
+
+test("command palette groups, keyboard activation, recents, coordinate errors, and focus restore", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await closeFixtureWindow(page);
+  const modifier = await primaryModifier(page);
+  await focusShell(page);
+  await page.locator("#spotlight-trigger").focus();
+  await page.keyboard.press(modifier + "+K");
+  await expect(page.locator("#spotlight-panel")).toBeVisible();
+  const input = page.locator("#coordinate");
+  await expect(input).toHaveAttribute("role", "combobox");
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(input).toHaveAttribute("aria-controls", "palette-listbox");
+  const listbox = page.getByRole("listbox", { name: "Command palette results" });
+  await expect(listbox).toBeVisible();
+
+  await input.fill("rocket");
+  await expect(page.getByRole("group", { name: "Installed apps" })).toContainText("Create Rocket");
+  await expect(page.getByRole("group", { name: "Shell actions" })).toContainText("New Rocket");
+  await expect(input).toHaveAttribute("aria-activedescendant", /palette-option-/);
+  const beforeActive = await input.getAttribute("aria-activedescendant");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => input.getAttribute("aria-activedescendant")).not.toBe(beforeActive);
+
+  await input.fill("New Rocket");
+  await expect(page.getByRole("option", { name: /New Rocket/ }).first()).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('iframe[title="create-rocket"]')).toHaveCount(1);
+  await expect(page.locator("#spotlight-panel")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.palette-recents.v1") ?? "")).toContain("Create Rocket");
+
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+K");
+  await expect(page.locator("#spotlight-panel")).toBeVisible();
+  await expect(page.getByRole("group", { name: "Recent" })).toContainText("Create Rocket");
+  await page.getByRole("button", { name: "Clear recent Napplets" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.palette-recents.v1"))).toBeNull();
+
+  await input.fill("not-a-coordinate");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#loader-status")).toHaveAttribute("data-state", "error");
+  await expect(page.locator("#loader-status")).toHaveText("Use naddr or kind:pubkey:identifier");
+  await expect(page.locator("#toast-region-assertive .shell-toast")).toContainText("Could not open Napplet");
+  await expect(page.locator("#spotlight-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#spotlight-panel")).toBeHidden();
+
+  await focusShell(page);
+  await page.locator("#spotlight-trigger").focus();
+  await page.keyboard.press(modifier + "+K");
+  await expect(page.locator("#spotlight-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#spotlight-panel")).toBeHidden();
+  await expect(page.locator("#spotlight-trigger")).toBeFocused();
+});
+
+test("installed launcher lists every built-in app and opens with pointer and keyboard", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  const builtIns = await page.evaluate(async () => (await window.__platformTest?.dockLaunchers() ?? [])
+    .filter((launcher) => (launcher as { builtIn?: boolean }).builtIn === true));
+  expect(builtIns.length).toBeGreaterThanOrEqual(8);
+  await closeFixtureWindow(page);
+  const trigger = page.locator("#apps-launcher-trigger");
+  for (const launcher of builtIns) {
+    await trigger.click();
+    await expect(page.locator("#apps-launcher-panel")).toBeVisible();
+    const item = page.locator('#apps-launcher-list .launcher-item[data-catalog-id="' + launcher.catalogId + '"]');
+    await expect(item).toBeVisible();
+    await expect(item).toContainText(launcher.title);
+    await expect(item).toContainText("Built-in");
+    await item.click();
+    const windowLocator = page.locator('.napplet-window:has(iframe[title="' + launcher.dTag + '"])');
+    await expect(windowLocator).toHaveCount(1);
+    await expect(windowLocator).toBeVisible();
+    await windowLocator.locator(".napplet-window-close").click();
+    await expect(windowLocator).toHaveCount(0);
+  }
+  await trigger.click();
+  await expect(page.locator("#apps-launcher-panel")).toBeVisible();
+  await expect(page.locator("#apps-launcher-list .launcher-item").first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#apps-launcher-panel")).toBeHidden();
+  await expect(page.locator(".napplet-window")).toHaveCount(1);
+  await expect(page.locator("#menu-bar .menu-cluster > button").first()).toHaveAttribute("id", "profile-menu-trigger");
+});
+
+test("empty workspace appears without windows and its actions open destinations", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  const empty = page.locator("#empty-workspace");
+  await expect(empty).toBeHidden();
+  await closeFixtureWindow(page);
+  await expect(empty).toBeVisible();
+  await expect(empty).toContainText("Start with a Rocket");
+  const modifier = await primaryModifier(page);
+  await expect(page.locator("#empty-palette-shortcut")).toHaveText(modifier === "Meta" ? "⌘K" : "Ctrl+K");
+  await page.locator("#empty-browse-apps").click();
+  await expect(page.locator("#apps-launcher-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#apps-launcher-panel")).toBeHidden();
+  await empty.getByRole("button", { name: "New Rocket" }).click();
+  await expect(page.locator('iframe[title="create-rocket"]')).toHaveCount(1);
+  await expect(empty).toBeHidden();
+  await page.locator('.napplet-window:has(iframe[title="create-rocket"]) .napplet-window-close').click();
+  await expect(empty).toBeVisible();
+  await empty.getByRole("button", { name: /Open command palette/ }).click();
+  await expect(page.locator("#spotlight-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#spotlight-panel")).toBeHidden();
+  await empty.getByRole("button", { name: "View Rockets" }).click();
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  await expect(empty).toBeHidden();
+});
+
+test("identity connection failure preserves signed-out state and announces the error", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await page.evaluate(() => {
+    const platform = window.__platformTest as unknown as {
+      connectExtension(): Promise<string>;
+      connectEphemeral(): Promise<string>;
+    };
+    platform.connectExtension = async () => { throw new Error("No extension available"); };
+    platform.connectEphemeral = async () => { throw new Error("Ephemeral unavailable"); };
+  });
+  await page.locator("#profile-menu-trigger").click();
+  await expect(page.locator("#toast-region-assertive .shell-toast")).toContainText("Connection failed: Ephemeral unavailable");
+  await expect(page.locator("#profile-menu-label")).toHaveText("Not connected");
+  await expect(page.locator("#account-popover")).toBeVisible();
+  await expect(page.locator("#identity-kind-detail")).toContainText("Not connected");
+  await expect(page.locator("#connect-account")).toBeVisible();
+  await expect(page.locator("#connect-ephemeral")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Profile (coming soon)" })).toHaveCount(0);
+});
+
+test("window provenance badges and toasts reflect verified opens and failures", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect(page.locator("#toast-region-polite")).toHaveAttribute("role", "status");
+  await expect(page.locator("#toast-region-polite")).toHaveAttribute("aria-live", "polite");
+  await expect(page.locator("#toast-region-assertive")).toHaveAttribute("aria-label", "Error notifications");
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
+  const tracker = page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])');
+  await expect(tracker).toHaveCount(1);
+  await expect(tracker.locator(".napplet-provenance")).toHaveText("Built-in");
+  await expect(tracker.locator(".napplet-provenance")).toHaveAttribute("aria-label", /trusted-local/);
+  const successToast = page.locator("#toast-region-polite .shell-toast").filter({ hasText: "Opened Navigate Problem Tree." });
+  await expect(successToast).toHaveCount(1);
+  await successToast.getByRole("button", { name: /Dismiss notification/ }).click();
+  await expect(successToast).toHaveCount(0);
+  const provenanceCount = await page.locator(".napplet-provenance").count();
+  await page.getByRole("button", { name: "Open Napplet Spotlight" }).click();
+  await page.locator("#coordinate").fill("bogus");
+  await page.getByRole("button", { name: "Open Napplet", exact: true }).click();
+  await expect(page.locator("#loader-status")).toHaveAttribute("data-state", "error");
+  await expect(page.locator("#loader-steps .loader-step[data-state='error']")).toHaveCount(1);
+  const errorToast = page.locator("#toast-region-assertive .shell-toast");
+  await expect(errorToast).toContainText("Could not open Napplet");
+  await expect(errorToast).toHaveAttribute("role", "alert");
+  await expect(page.locator(".napplet-provenance")).toHaveCount(provenanceCount);
+  await errorToast.getByRole("button", { name: /Dismiss notification/ }).click();
+  await expect(errorToast).toHaveCount(0);
+});
+
+test("preferences installed apps removes and restores built-ins with window consequences", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await page.getByRole("button", { name: "Problem Tracker" }).click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await openPreferences(page);
+  await page.getByRole("tab", { name: "Installed apps" }).click();
+  await expect(page.getByRole("tab", { name: "Installed apps" })).toHaveAttribute("aria-selected", "true");
+  const card = page.locator(".settings-app").filter({ hasText: "Navigate Problem Tree" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("Built-in trusted-local");
+  await expect(card.locator(".settings-app-domains")).toContainText("Required");
+  await expect(card.locator(".settings-app-domains")).toContainText("Optional");
+  await expect(card.locator(".settings-app-domains dd").first()).not.toHaveText("");
+  page.once("dialog", (dialog) => { void dialog.accept(); });
+  await card.getByRole("button", { name: "Remove Navigate Problem Tree" }).click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.removed-apps.v1") ?? "")).toContain("cat_");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#settings-panel")).toBeHidden();
+  await page.locator("#apps-launcher-trigger").click();
+  await expect(page.locator("#apps-launcher-list")).not.toContainText("Navigate Problem Tree");
+  await page.keyboard.press("Escape");
+  await openPreferences(page);
+  await page.getByRole("tab", { name: "Installed apps" }).click();
+  await page.getByRole("button", { name: /Restore built-in apps/ }).click();
+  await expect(page.locator(".settings-app").filter({ hasText: "Navigate Problem Tree" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("shell.removed-apps.v1"))).toBeNull();
+});
+
+test("preferences shortcuts tab and signed-out connection affordance are reactive", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await expect(page.locator('iframe[title="platform-fixture"]')).toBeVisible();
+  const modifier = await primaryModifier(page);
+  await focusShell(page);
+  await page.locator("#spotlight-trigger").focus();
+  await page.keyboard.press(modifier + "+K");
+  await expect(page.getByRole("group", { name: "Shell actions" })).toBeVisible();
+  await page.locator("#coordinate").fill("Preferences");
+  await expect(page.getByRole("option", { name: /Preferences/ })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#settings-panel")).toBeVisible();
+  await expect(page.locator("#profile-menu-label")).toHaveText("Not connected");
+  await page.getByRole("tab", { name: "Relays" }).click();
+  await expect(page.getByText("Connect an identity to see and edit this list.")).toBeVisible();
+  await page.getByRole("button", { name: "Use ephemeral identity" }).click();
+  await expect(page.locator("#settings-status")).toContainText("Connected with an ephemeral local identity");
+  await expect(page.locator("#profile-menu-label")).toHaveText("ephemeral");
+  await expect(page.getByRole("button", { name: "Use ephemeral identity" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Shortcuts" }).click();
+  await expect(page.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
+  const shortcuts = page.locator(".settings-shortcut-keys");
+  await expect(shortcuts.filter({ hasText: modifier === "Meta" ? "⌘K" : "Ctrl+K" })).toHaveCount(1);
+  await expect(shortcuts.filter({ hasText: modifier === "Meta" ? "⌘⌥→" : "Ctrl+Alt+Right" })).toHaveCount(1);
+  await expect(page.locator(".settings-shortcuts")).toContainText("Open command palette");
+  await page.getByRole("tab", { name: "Shortcuts" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Installed apps" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Home");
+  await expect(page.getByRole("tab", { name: "Appearance" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("keyboard window switching, show desktop, and undo close preserve visibility and geometry", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await closeFixtureWindow(page);
+  await page.locator("#dag-viewer-trigger").click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await page.locator("#rockets-viewer-trigger").click();
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  const ids = await launcherCatalogIds(page);
+  const originalOrder = [ids["navigate-problem-tree"], ids["nostrocket-state"]];
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual(originalOrder);
+  const treeLayout = await windowLayout(page, "navigate-problem-tree");
+  const stateLayout = await windowLayout(page, "nostrocket-state");
+  const modifier = await primaryModifier(page);
+
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+ArrowRight");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("title"))).toBe("navigate-problem-tree");
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  expect(await windowLayout(page, "nostrocket-state")).toEqual(stateLayout);
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+ArrowRight");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("title"))).toBe("nostrocket-state");
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+ArrowLeft");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("title"))).toBe("navigate-problem-tree");
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+D");
+  await expect(page.locator('.napplet-window[data-desktop-hidden="true"]')).toHaveCount(2);
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(0);
+  await expect(page.locator("#screen-nav .screen-preview-hidden")).toHaveCount(2);
+  const hiddenPreview = page.getByRole("button", { name: /Restore Navigate Problem Tree/ });
+  await hiddenPreview.click();
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(1);
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+D");
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  expect(await windowLayout(page, "nostrocket-state")).toEqual(stateLayout);
+
+  await page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"]) .napplet-window-close').click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(0);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["nostrocket-state"]]);
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+Z");
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual(originalOrder);
+
+  await page.reload();
+  await expect(page.locator("#status")).toBeHidden();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  await expect(page.locator('iframe[title="platform-fixture"]')).toHaveCount(1);
+  await closeFixtureWindow(page);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual(originalOrder);
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  expect(await windowLayout(page, "nostrocket-state")).toEqual(stateLayout);
+  await expect(page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])')).toBeVisible();
+  await expect(page.locator('.napplet-window:has(iframe[title="nostrocket-state"])')).toBeVisible();
+});
+
+test("screen navigation focuses windows and restores hidden windows by keyboard and pointer", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await closeFixtureWindow(page);
+  await page.locator("#dag-viewer-trigger").click();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await page.locator("#rockets-viewer-trigger").click();
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  const treeLayout = await windowLayout(page, "navigate-problem-tree");
+  const stateLayout = await windowLayout(page, "nostrocket-state");
+  const modifier = await primaryModifier(page);
+  const pagePreview = page.locator("#screen-nav .screen-preview").first();
+  await pagePreview.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("title"))).not.toBeNull();
+  await focusShell(page);
+  await page.keyboard.press(modifier + "+Alt+D");
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(0);
+  const treeRestore = page.getByRole("button", { name: /Restore Navigate Problem Tree from desktop/ });
+  await treeRestore.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])')).toBeVisible();
+  expect(await windowLayout(page, "navigate-problem-tree")).toEqual(treeLayout);
+  const stateRestore = page.getByRole("button", { name: /Restore NOSTROCKET State from desktop/ });
+  await stateRestore.click();
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+  expect(await windowLayout(page, "nostrocket-state")).toEqual(stateLayout);
+});
+
+test("narrow viewports stack windows with touch targets and keep palette usable", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__platformTest))).toBe(true);
+  await closeFixtureWindow(page);
+  const modifier = await primaryModifier(page);
+  await page.locator("#spotlight-trigger").focus();
+  await page.keyboard.press(modifier + "+K");
+  const input = page.locator("#coordinate");
+  await expect(input).toBeVisible();
+  const panelBox = await page.locator("#spotlight-panel").boundingBox();
+  expect(panelBox?.x ?? 999).toBeGreaterThanOrEqual(0);
+  expect(panelBox?.width ?? 999).toBeLessThanOrEqual(360);
+  const option = page.locator(".palette-option").first();
+  await expect(option).toBeVisible();
+  const optionBox = await option.boundingBox();
+  expect(optionBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  await input.fill("Problem Tracker");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await expect(page.locator("#spotlight-panel")).toBeHidden();
+  await page.locator("#spotlight-trigger").focus();
+  await page.keyboard.press(modifier + "+K");
+  await page.locator("#coordinate").fill("View Rockets");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(1);
+  await expect(page.locator(".napplet-window:visible")).toHaveCount(2);
+  await expect.poll(() => page.locator('.napplet-window[data-window-motion="opening"], .napplet-window[data-window-closing="true"]').count()).toBe(0);
+  const boxes = await page.locator(".napplet-window:visible").evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect()).map((rect) => ({
+    x: rect.x, y: rect.y, width: rect.width, height: rect.height
+  })));
+  expect(boxes).toHaveLength(2);
+  expect(boxes[0]!.width).toBeGreaterThan(300);
+  expect(boxes[1]!.width).toBeGreaterThan(300);
+  expect(Math.abs(boxes[0]!.x - boxes[1]!.x)).toBeLessThan(2);
+  expect(boxes[1]!.y).toBeGreaterThanOrEqual(boxes[0]!.y + boxes[0]!.height - 1);
+  const closeButton = page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"]) .napplet-window-close');
+  const fullscreenButton = page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"]) .napplet-window-fullscreen');
+  const closeBox = await closeButton.boundingBox();
+  const fullscreenBox = await fullscreenButton.boundingBox();
+  expect(closeBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+  expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  expect(fullscreenBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+  expect(fullscreenBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  const triggerBox = await page.locator("#spotlight-trigger").boundingBox();
+  expect(triggerBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  await page.locator('.napplet-window:has(iframe[title="nostrocket-state"]) .napplet-window-close').click();
+  await expect(page.locator('iframe[title="nostrocket-state"]')).toHaveCount(0);
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  const ids = await launcherCatalogIds(page);
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"]]);
+  await page.reload();
+  await expect(page.locator("#status")).toBeHidden();
+  await expect(page.locator('iframe[title="navigate-problem-tree"]')).toHaveCount(1);
+  await expect(page.locator('.napplet-window:has(iframe[title="navigate-problem-tree"])')).toBeVisible();
+  await expect.poll(() => sessionWindowCatalogIds(page)).toEqual([ids["navigate-problem-tree"]]);
 });

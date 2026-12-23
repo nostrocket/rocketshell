@@ -74,12 +74,23 @@ export interface ManifestResolverOptions {
   readonly verifyEvent?: EventVerifier;
 }
 
+export interface ManifestLookupProgress {
+  readonly relays: readonly string[];
+  readonly timedOut: boolean;
+  readonly cached: boolean;
+}
+
+export interface ManifestResolverCallOptions {
+  readonly onProgress?: (progress: ManifestLookupProgress) => void;
+}
+
 export function createManifestResolver(relayUrls: readonly string[], options: ManifestResolverOptions = {}) {
-  // Selected per call rather than once at construction. The previous version snapshotted the
-  // relay list here, which was the one path a settings-panel edit never reached.
+  // Selected per call rather than once at construction. The previous version
+  // snapshotted the relay list here, which was the one path a settings-panel
+  // edit never reached.
   const discoveryRelays = (): string[] => relayPolicy.select([...relayUrls], "discovery");
 
-  return async (rawCoordinate: string): Promise<SignedManifestEvent> => {
+  return async (rawCoordinate: string, callOptions: ManifestResolverCallOptions = {}): Promise<SignedManifestEvent> => {
     const coordinate = parseNappletCoordinate(rawCoordinate);
     const relays = discoveryRelays();
     if (relays.length === 0) throw new Error("No discovery relays configured");
@@ -88,9 +99,10 @@ export function createManifestResolver(relayUrls: readonly string[], options: Ma
       : coordinate.kind === ROOT_NAPPLET_KIND
         ? { kind: ROOT_NAPPLET_KIND, pubkey: coordinate.pubkey, relays }
         : { kind: NAMED_NAPPLET_KIND, pubkey: coordinate.pubkey, identifier: coordinate.identifier, relays };
+    let timedOut = false;
     const loaded = await firstValueFrom(eventLoader(pointer).pipe(
       timeout({ first: LOAD_TIMEOUT_MS }), defaultIfEmpty(undefined)
-    )).catch(() => undefined);
+    )).catch(() => { timedOut = true; return undefined; });
     const cached = coordinate.kind === SNAPSHOT_NAPPLET_KIND
       ? eventStore.getEvent(coordinate.id)
       : eventStore.getReplaceable(
@@ -98,6 +110,7 @@ export function createManifestResolver(relayUrls: readonly string[], options: Ma
           coordinate.pubkey,
           coordinate.kind === NAMED_NAPPLET_KIND ? coordinate.identifier : undefined,
         );
+    callOptions.onProgress?.({ relays, timedOut, cached: loaded === undefined && cached !== undefined });
     const resolved = loaded ?? cached;
     if (!resolved) throw new Error("Napplet manifest not found on discovery relays");
     if (resolved.kind !== coordinate.kind) throw new Error("Resolved event kind does not match the requested napplet manifest");

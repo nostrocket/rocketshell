@@ -82,6 +82,8 @@ export interface UploadHostOptions {
   readonly scopeKey?: (windowId: string) => string;
   readonly requestConsent?: (context: UploadConsentContext) => UploadConsentChoice | Promise<UploadConsentChoice>;
   readonly allowanceStore?: UploadAllowanceStore;
+  /** Presentation-only callback after an upload attempt settles. */
+  readonly onUploadResult?: (result: UploadResult) => void;
   readonly now?: () => number;
 }
 
@@ -378,13 +380,14 @@ export function registerUploadService(runtime: Runtime, options: UploadHostOptio
     };
 
     const wrapResult = (result: UploadResult, rail: string): UploadResult => {
-      if (result.ok) return { ...result, rail };
-      return {
+      const wrapped: UploadResult = result.ok ? { ...result, rail } : {
         ...result,
         rail,
         status: result.status === "cancelled" ? "cancelled" : result.status,
         error: normalizeUploadError(result.error, result.status)
       };
+      try { options.onUploadResult?.(wrapped); } catch { /* UI reporting must not fail uploads */ }
+      return wrapped;
     };
 
     const uploader: Uploader = {

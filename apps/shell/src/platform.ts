@@ -24,6 +24,8 @@ import { dockLauncherFromManifest, type DockLauncher } from "./dock-launchers.js
 import { installBuiltInNapplets } from "./built-in-napplets.js";
 import { createNappletConsoleStore, type NappletConsoleStore } from "./napplet-console-store.js";
 import { settleServiceWorkerStartup } from "./service-worker-startup.js";
+import type { OpenProgressEvent, OpenStage } from "./verification-steps.js";
+import { addRemovedAppId, clearRemovedAppIds, installedAppFromRecord, readRemovedAppIds, type InstalledAppInfo } from "./installed-apps.js";
 
 declare const __SHELL_BUILD_ID__: string;
 
@@ -158,6 +160,19 @@ class BrowserWindowBridge implements WindowBridge {
   }
 }
 
+export interface ShellNotification {
+  readonly tone: "info" | "success" | "error";
+  readonly message: string;
+}
+
+export interface BrowserPlatformOptions {
+  readonly onNotification?: (notification: ShellNotification) => void;
+}
+
+export interface OpenInstallOptions {
+  readonly onProgress?: (event: OpenProgressEvent) => void;
+}
+
 export interface BrowserPlatform {
   readonly windows: NappletWindowManager;
   readonly nappletConsole: NappletConsoleStore;
@@ -166,8 +181,15 @@ export interface BrowserPlatform {
   isEphemeralIdentity(): boolean;
   signOut(): void;
   dockLaunchers(): Promise<readonly DockLauncher[]>;
-  installAndOpen(coordinate: string): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }>;
+  installedApps(): Promise<readonly InstalledAppInfo[]>;
+  installAndOpen(coordinate: string, options?: OpenInstallOptions): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }>;
   openInstalled(catalogId: string, options?: CreateWindowOptions): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }>;
+  /** Removes an active installation and closes its windows; built-ins can be restored later. */
+  removeInstalled(catalogId: string): Promise<void>;
+  /** Reinstalls built-in apps that were removed through the preferences UI. */
+  restoreBuiltInApps(): Promise<void>;
+  /** Subscribes to install/remove changes for launcher and palette refreshes. */
+  onInstallationsChanged(listener: () => void): () => void;
   destroyWindow(windowId: string): void;
   authenticatedWindowIds(): readonly string[];
   telemetrySnapshot(): readonly PlatformMetricRecord[];
@@ -184,7 +206,7 @@ export interface BrowserPlatform {
   close(): Promise<void>;
 }
 
-export async function createBrowserPlatform(container: HTMLElement): Promise<BrowserPlatform> {
+export async function createBrowserPlatform(container: HTMLElement, options: BrowserPlatformOptions = {}): Promise<BrowserPlatform> {
   installOutboundInterposition();
   const settings = createShellSettingsStore(localStorage, DEFAULT_SHELL_SETTINGS);
   seedShellRelays(localStorage, settings, SEEDED_DEFAULT_RELAYS);
@@ -357,7 +379,17 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
       return identity ? identity.catalogId + ":" + identity.artifactHash : windowId;
     },
     getIdentity: (windowId) => resolveRequester(windowId),
-    requestConsent: (context) => openUploadConsent(context, window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    requestConsent: (context) => openUploadConsent(context, window.matchMedia("(prefers-reduced-motion: reduce)").matches),
+    onUploadResult: (result) => {
+      if (result.status === "cancelled") return;
+      try {
+        if (result.ok) {
+          options.onNotification?.({ tone: "success", message: "File uploaded to media server." });
+        } else {
+          options.onNotification?.({ tone: "error", message: "Upload failed: " + (result.error ?? result.status) + "." });
+        }
+      } catch { /* notifications must not affect uploads */ }
+    }
   });
   wiredDomains.add("upload"); wiredServices.add("upload");
   const nappletConsole = createNappletConsoleStore();
@@ -468,16 +500,21 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
   const fixtureCatalogId = import.meta.env.VITE_INSTALL_FIXTURE === "true"
     ? await installFixture(packageStore, fixtureResourceUrl, [...wiredDomains])
     : undefined;
-  const builtInCatalogIds = await installBuiltInNapplets(
+  const registryName = import.meta.env.DEV ? "napplets.dev.json" : "napplets.json";
+  let builtInCatalogIds = await installBuiltInNapplets(
     packageStore,
     import.meta.env.BASE_URL,
-    import.meta.env.DEV ? "napplets.dev.json" : "napplets.json",
+    registryName,
     {
       wiredDomains: [...wiredDomains],
       missingRequiredDomainPolicy: "reject",
       onWarning: (warning) => console.warn(warning)
     }
   );
+  for (const removedId of readRemovedAppIds(localStorage)) {
+    if (!builtInCatalogIds.includes(removedId)) continue;
+    await packageStore.deactivate(removedId).catch(() => { /* already inactive */ });
+  }
   for (const installation of await packageStore.listActive()) {
     for (const archetype of installation.manifest.archetypes) intentResolver.notifyChanged(archetype);
   }
@@ -493,6 +530,12 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
     void Promise.all(startupFixtures.map((catalogId) => windows.create(catalogId))).finally(() => { fixturePending = false; updates.check(); });
   }
   let closed = false;
+  const installationListeners = new Set<() => void>();
+  const notifyInstallationsChanged = (): void => {
+    for (const listener of [...installationListeners]) {
+      try { listener(); } catch (error) { console.error("Installation change listener failed", error); }
+    }
+  };
   return {
     windows,
     nappletConsole,
@@ -507,32 +550,168 @@ export async function createBrowserPlatform(container: HTMLElement): Promise<Bro
           builtIn: builtInCatalogIds.includes(record.catalogId)
         }));
     },
-    async installAndOpen(coordinate) {
-      const event = await resolveManifest(coordinate);
-      const verified = verifyManifestEvent(event);
-      const catalogId = await computeCatalogId(verified);
-      const active = await packageStore.getActive(catalogId);
+    async installedApps() {
+      return (await packageStore.listActive()).map((record) =>
+        installedAppFromRecord(record, builtInCatalogIds.includes(record.catalogId)));
+    },
+    async installAndOpen(coordinate, openOptions) {
+      const emit = (progress: OpenProgressEvent): void => {
+        try { openOptions?.onProgress?.(progress); } catch (error) { console.error("Open progress observer failed", error); }
+      };
+      const errorText = (error: unknown): string => error instanceof Error ? error.message : "Unknown error";
+      const relayCount = discoveryRelays.length;
+      const relayWord = relayCount === 1 ? "relay" : "relays";
+      emit({ stage: "resolve-manifest", state: "active", detail: `Checking ${relayCount} discovery ${relayWord}` });
+      let lookupDetail: string | undefined;
+      let event;
+      try {
+        event = await resolveManifest(coordinate, {
+          onProgress: (progress: { readonly relays: readonly string[]; readonly timedOut: boolean; readonly cached: boolean }) => {
+            const count = progress.relays.length;
+            const checked = `${count} discovery ${count === 1 ? "relay" : "relays"}`;
+            lookupDetail = progress.timedOut
+              ? `Timed out checking ${checked}`
+              : progress.cached
+                ? `Using cached manifest after checking ${checked}`
+                : `Checked ${checked}`;
+            emit({ stage: "resolve-manifest", state: "active", detail: lookupDetail });
+          }
+        });
+      } catch (error) {
+        emit({ stage: "resolve-manifest", state: "error", detail: errorText(error) });
+        throw error;
+      }
+      emit({ stage: "resolve-manifest", state: "done", ...(lookupDetail !== undefined ? { detail: lookupDetail } : {}) });
+
+      emit({ stage: "verify-manifest", state: "active", detail: "Checking signed manifest event" });
+      let verified;
+      try {
+        verified = verifyManifestEvent(event);
+      } catch (error) {
+        emit({ stage: "verify-manifest", state: "error", detail: errorText(error) });
+        throw error;
+      }
+      emit({ stage: "verify-manifest", state: "done", detail: "Signature and manifest fields verified" });
+      let catalogId: string;
+      try {
+        catalogId = await computeCatalogId(verified);
+      } catch (error) {
+        emit({ stage: "verify-manifest", state: "error", detail: errorText(error) });
+        throw error;
+      }
+      let active;
+      try {
+        active = await packageStore.getActive(catalogId);
+      } catch (error) {
+        emit({ stage: "fetch-artifact", state: "error", detail: errorText(error) });
+        throw error;
+      }
       const sameRecord = active !== undefined
         && active.artifactHash === verified.manifest.artifactHash
         && active.provenance.type === "remote"
         && active.provenance.event.id === event.id;
-      if (sameRecord) {
-        const managed = await windows.create(catalogId);
+      const openWindow = async (targetCatalogId: string, title: string): Promise<{ readonly catalogId: string; readonly title: string; readonly windowId: string }> => {
+        emit({ stage: "open", state: "active", detail: "Creating verified Napplet window" });
+        try {
+          const managed = await windows.create(targetCatalogId);
+          emit({ stage: "open", state: "done", detail: title });
+          return { catalogId: targetCatalogId, title, windowId: managed.identity.windowId };
+        } catch (error) {
+          emit({ stage: "open", state: "error", detail: errorText(error) });
+          throw error;
+        }
+      };
+      if (sameRecord && active) {
+        emit({ stage: "fetch-artifact", state: "skipped", detail: "Using verified installed package" });
+        emit({ stage: "verify-artifact-hash", state: "skipped", detail: "Artifact already verified for this installation" });
         const title = active.manifest.title ?? (active.manifest.kind === 35129 ? active.manifest.dTag : catalogId);
-        return { catalogId, title, windowId: managed.identity.windowId };
+        return await openWindow(catalogId, title);
       }
-      const installation = await installRemotePackage(packageStore, event, {
-        allowHttpLocalhost: settings.get().allowInsecureHttp,
-        fallbackServers: currentBlossomServers,
-        wiredDomains: [...wiredDomains],
-        missingRequiredDomainPolicy: "reject",
-        onWarning: (warning) => console.warn(warning),
-        replaceExisting: active !== undefined && active.artifactHash === verified.manifest.artifactHash
-      });
+
+      emit({ stage: "fetch-artifact", state: "active", detail: "Trying artifact servers" });
+      let attempts = 0;
+      let failures = 0;
+      let verifyingHash = false;
+      let verifiedHash = false;
+      const attemptDetail = (server: string, reason: string): string =>
+        `${failures} of ${attempts} artifact server attempts failed (last: ${reason} from ${server})`;
+      let installation;
+      try {
+        installation = await installRemotePackage(packageStore, event, {
+          allowHttpLocalhost: settings.get().allowInsecureHttp,
+          fallbackServers: currentBlossomServers,
+          wiredDomains: [...wiredDomains],
+          missingRequiredDomainPolicy: "reject",
+          onWarning: (warning) => console.warn(warning),
+          replaceExisting: active !== undefined && active.artifactHash === verified.manifest.artifactHash,
+          onArtifactProgress: (progress) => {
+            if (progress.type === "attempt") {
+              attempts += 1;
+              failures += 1;
+              const reason = progress.reason === "http-error"
+                ? `HTTP ${progress.httpStatus ?? "error"}`
+                : progress.reason === "hash-mismatch"
+                  ? "hash mismatch"
+                  : progress.reason === "oversized"
+                    ? "response too large"
+                    : "network error";
+              emit({
+                stage: verifyingHash ? "verify-artifact-hash" : "fetch-artifact",
+                state: "active",
+                detail: attemptDetail(progress.server, reason)
+              });
+            } else if (progress.type === "downloaded") {
+              emit({ stage: "fetch-artifact", state: "done", detail: `Downloaded from ${progress.server} (${attempts} failed attempt${attempts === 1 ? "" : "s"})` });
+              verifyingHash = true;
+              emit({ stage: "verify-artifact-hash", state: "active", detail: `Checking SHA-256 of artifact from ${progress.server}` });
+            } else {
+              verifiedHash = true;
+              emit({ stage: "verify-artifact-hash", state: "done", detail: `SHA-256 matches manifest (${progress.server})` });
+            }
+          }
+        });
+      } catch (error) {
+        if (verifyingHash) emit({ stage: "verify-artifact-hash", state: "error", detail: errorText(error) });
+        else emit({ stage: "fetch-artifact", state: "error", detail: errorText(error) });
+        throw error;
+      }
+      if (!verifiedHash) emit({ stage: "verify-artifact-hash", state: "done", detail: "Artifact hash verified" });
       for (const archetype of installation.manifest.archetypes) intentResolver.notifyChanged(archetype);
-      const managed = await windows.create(installation.catalogId);
       const title = installation.manifest.title ?? (installation.manifest.kind === 35129 ? installation.manifest.dTag : installation.catalogId);
-      return { catalogId: installation.catalogId, title, windowId: managed.identity.windowId };
+      const opened = await openWindow(installation.catalogId, title);
+      notifyInstallationsChanged();
+      return opened;
+    },
+    async removeInstalled(catalogId) {
+      const active = await packageStore.getActive(catalogId);
+      if (!active) throw new Error("No active verified installation");
+      for (const windowId of [...windows.listWindowIds()]) {
+        if (windows.findByWindowId(windowId)?.identity.catalogId === catalogId) windows.destroy(windowId);
+      }
+      addRemovedAppId(localStorage, catalogId);
+      await packageStore.deactivate(catalogId);
+      notifyInstallationsChanged();
+    },
+    async restoreBuiltInApps() {
+      clearRemovedAppIds(localStorage);
+      builtInCatalogIds = await installBuiltInNapplets(
+        packageStore,
+        import.meta.env.BASE_URL,
+        registryName,
+        {
+          wiredDomains: [...wiredDomains],
+          missingRequiredDomainPolicy: "reject",
+          onWarning: (warning) => console.warn(warning)
+        }
+      );
+      for (const installation of await packageStore.listActive()) {
+        for (const archetype of installation.manifest.archetypes) intentResolver.notifyChanged(archetype);
+      }
+      notifyInstallationsChanged();
+    },
+    onInstallationsChanged(listener) {
+      installationListeners.add(listener);
+      return () => installationListeners.delete(listener);
     },
     async openInstalled(catalogId, options) {
       const installation = await packageStore.getActive(catalogId);

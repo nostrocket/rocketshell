@@ -28,6 +28,8 @@ export interface PackageStore {
   stage(record: InstallationRecord, options?: StageOptions): Promise<void>;
   commit(installationId: string): Promise<void>;
   activate(catalogId: string, artifactHash: string): Promise<void>;
+  /** Removes the active installation record without deleting committed verified bytes. */
+  deactivate(catalogId: string): Promise<void>;
   get(catalogId: string, artifactHash: string): Promise<InstallationRecord | undefined>;
   getActive(catalogId: string): Promise<InstallationRecord | undefined>;
   listActive(): Promise<InstallationRecord[]>;

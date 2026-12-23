@@ -11,10 +11,26 @@ describe("shell menu bar", () => {
     expect(cluster.indexOf('id="profile-menu-trigger"')).toBeLessThan(cluster.indexOf('id="new-rocket-trigger"'));
     expect(cluster.indexOf('id="new-rocket-trigger"')).toBeLessThan(cluster.indexOf('id="rockets-viewer-trigger"'));
     expect(cluster.indexOf('id="rockets-viewer-trigger"')).toBeLessThan(cluster.indexOf('id="dag-viewer-trigger"'));
+    expect(cluster.indexOf('id="dag-viewer-trigger"')).toBeLessThan(cluster.indexOf('id="apps-launcher-trigger"'));
+    expect(cluster).toContain('id="apps-launcher-trigger"');
+    expect(html).toContain('id="apps-launcher-panel"');
+    const clusterOpen = '<div class="menu-cluster">';
+    const profileIndex = html.indexOf('id="profile-menu-trigger"');
+    const profileTagStart = html.lastIndexOf("<", profileIndex);
+    const beforeProfile = html.slice(html.indexOf(clusterOpen) + clusterOpen.length, profileTagStart);
+    expect(beforeProfile.trim()).toBe("");
     expect(cluster).toContain("<span>New Rocket</span>");
     expect(cluster).toContain(">View Rockets</button>");
     expect(cluster).toContain('<svg viewBox="0 0 24 24" aria-hidden="true">');
     expect(cluster).toContain(">Problem Tracker</button>");
+  });
+
+  it("removes dead profile stubs and keeps no placeholder controls", () => {
+    expect(html).not.toContain("data-stub");
+    expect(html).not.toContain("coming soon");
+    expect(html).toContain('id="connect-account"');
+    expect(html).toContain('id="connect-ephemeral"');
+    expect(html).toContain('id="sign-out"');
   });
 
   it("shows startup errors in full instead of truncating them", () => {

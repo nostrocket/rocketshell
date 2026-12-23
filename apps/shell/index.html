@@ -31,6 +31,7 @@
             <span id="profile-avatar-fallback">R</span>
           </span>
           <span id="profile-menu-label">Not connected</span>
+          <span id="profile-kind-label" class="profile-kind" hidden></span>
         </button>
         <button id="new-rocket-trigger" class="menu-button text-menu-button" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5c2.2-2.2 4.6-2 4.6-2s.2 2.4-2 4.6l-5.5 5.5-3.2-3.2z"></path><path d="m8.4 10.4-3.3.7-1.7 1.7 5.1.2M11.6 13.6l-.7 3.3-1.7 1.7-.2-5.1"></path><circle cx="15.2" cy="7.4" r="1.25"></circle><path d="M6.8 15.8c-1.4.2-2.4 1.2-2.6 2.7 1.5-.2 2.5-1.2 2.6-2.7Z"></path></svg>
@@ -38,28 +39,41 @@
         </button>
         <button id="rockets-viewer-trigger" class="menu-button text-menu-button" type="button">View Rockets</button>
         <button id="dag-viewer-trigger" class="menu-button text-menu-button" type="button">Problem Tracker</button>
+        <button id="apps-launcher-trigger" class="menu-button text-menu-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="apps-launcher-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.4"></rect><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.4"></rect><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.4"></rect><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.4"></rect></svg>
+          <span>Apps</span>
+        </button>
         <div id="account-popover" class="account-popover" hidden>
           <div id="profile-actions" aria-label="Profile options">
-            <button class="profile-action" type="button" data-radial-slot="0" data-stub="Profile" aria-label="Profile (coming soon)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.25"></circle><path d="M5.5 20c.5-4 2.7-6 6.5-6s6 2 6.5 6"></path></svg>
-            </button>
-            <button id="settings-trigger" class="profile-action" type="button" data-radial-slot="1" aria-label="Preferences" aria-expanded="false" aria-controls="settings-panel" aria-haspopup="dialog">
+            <button id="settings-trigger" class="profile-action" type="button" data-radial-slot="0" aria-label="Preferences" aria-expanded="false" aria-controls="settings-panel" aria-haspopup="dialog">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
             </button>
-            <button class="profile-action" type="button" data-radial-slot="2" data-stub="Help" aria-label="Help (coming soon)">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M9.8 9.4a2.4 2.4 0 0 1 4.6 1c0 2-2.4 2.1-2.4 4M12 17.7v.1"></path></svg>
-            </button>
-            <button id="connect-account" class="profile-action" type="button" data-radial-slot="3" aria-label="Connect Nostr extension" title="Connect Nostr extension" disabled>
+            <button id="connect-account" class="profile-action" type="button" data-radial-slot="1" aria-label="Connect Nostr extension" title="Connect Nostr extension" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M12 8v8M7 4.5h10a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H7A2.5 2.5 0 0 1 4.5 17V7A2.5 2.5 0 0 1 7 4.5Z"></path></svg>
             </button>
-            <button id="connect-ephemeral" class="profile-action" type="button" data-radial-slot="4" aria-label="Use ephemeral identity" title="Use ephemeral identity" disabled>
+            <button id="connect-ephemeral" class="profile-action" type="button" data-radial-slot="2" aria-label="Use ephemeral identity" title="Use ephemeral identity" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"></path><circle cx="12" cy="12" r="4.5"></circle></svg>
             </button>
-            <button id="sign-out" class="profile-action" type="button" data-radial-slot="3" aria-label="Sign out" hidden>
+            <button id="sign-out" class="profile-action" type="button" data-radial-slot="1" aria-label="Sign out" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5.5v14H10M14 8l4 4-4 4M8 12h10"></path></svg>
             </button>
           </div>
+          <p id="identity-kind-detail" class="identity-kind-detail"></p>
           <p id="account-status" class="visually-hidden" role="status" aria-live="polite">No active identity</p>
+        </div>
+        <div id="apps-launcher-panel" class="apps-launcher-panel" role="dialog" aria-modal="false" aria-labelledby="apps-launcher-title" hidden>
+          <header class="apps-launcher-header">
+            <div>
+              <h2 id="apps-launcher-title">Installed apps</h2>
+              <p>Every verified Napplet installed in this shell.</p>
+            </div>
+            <button id="apps-launcher-close" class="icon-button menu-button" type="button" aria-label="Close installed apps">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"></path></svg>
+            </button>
+          </header>
+          <p id="apps-launcher-error" class="apps-launcher-error" role="alert" hidden></p>
+          <div id="apps-launcher-list" class="apps-launcher-list"></div>
+          <p id="apps-launcher-status" class="visually-hidden" role="status" aria-live="polite"></p>
         </div>
       </div>
       <div class="menu-center">
@@ -97,10 +111,14 @@
     <div id="spotlight-panel" hidden>
       <form id="napplet-loader" role="search">
         <svg class="spotlight-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"></circle><path d="m15.5 15.5 4.2 4.2"></path></svg>
-        <label class="visually-hidden" for="coordinate">Napplet coordinate</label>
-        <input id="coordinate" name="coordinate" type="text" autocomplete="off" spellcheck="false" placeholder="Napplet coordinate" required>
+        <label class="visually-hidden" for="coordinate">Search windows, apps, and actions, or paste a Napplet coordinate</label>
+        <input id="coordinate" name="coordinate" type="text" autocomplete="off" spellcheck="false" placeholder="Search windows, apps, and actions, or paste a coordinate" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="palette-listbox" required>
         <button type="submit" disabled>Open Napplet</button>
-        <p id="loader-status" role="status" aria-live="polite">Enter an naddr or kind:pubkey:identifier coordinate.</p>
+        <div id="palette-listbox" class="palette-listbox" role="listbox" aria-label="Command palette results"></div>
+        <ol id="loader-steps" class="loader-steps" aria-label="Open progress" hidden></ol>
+        <p id="loader-relay-summary" class="loader-relay-summary" hidden></p>
+        <p id="loader-status" role="status" aria-live="polite">Type to search windows, apps, and actions, or paste an naddr or kind:pubkey:identifier coordinate.</p>
+        <p id="palette-live" class="visually-hidden" role="status" aria-live="polite"></p>
         <span id="loader-progress" aria-hidden="true"></span>
       </form>
     </div>
@@ -157,8 +175,24 @@
       <p id="napplet-console-empty">No console output.</p>
     </section>
     <main id="app">
-      <section id="windows" aria-label="Napplet windows"></section>
+      <section id="windows" aria-label="Napplet windows">
+        <section id="empty-workspace" class="empty-workspace" aria-labelledby="empty-workspace-title" hidden>
+          <p class="empty-workspace-kicker">Rocketshell workspace</p>
+          <h1 id="empty-workspace-title">Start with a Rocket or open any installed app</h1>
+          <p class="empty-workspace-copy">Rocketshell runs verified Nostr Napplets for Nostrocket problem tracking, publishing, and review. Nothing is open yet — pick a starting point or search everything with the command palette.</p>
+          <div class="empty-workspace-actions">
+            <button id="empty-new-rocket" class="empty-workspace-primary" type="button">New Rocket</button>
+            <button id="empty-open-palette" type="button">Open command palette <kbd id="empty-palette-shortcut">Ctrl+K</kbd></button>
+            <button id="empty-view-rockets" type="button">View Rockets</button>
+            <button id="empty-browse-apps" type="button">Browse all apps</button>
+          </div>
+        </section>
+      </section>
     </main>
+    <div id="shell-toasts" class="shell-toasts">
+      <div id="toast-region-polite" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
+      <div id="toast-region-assertive" class="toast-region" role="region" aria-label="Error notifications"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

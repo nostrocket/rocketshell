@@ -79,6 +79,16 @@ export class IndexedDbPackageStore implements PackageStore {
     await transactionDone(transaction);
   }
 
+  async deactivate(catalogId: string): Promise<void> {
+    const transaction = this.database.transaction(ACTIVE, "readwrite");
+    const active = await requestResult(
+      transaction.objectStore(ACTIVE).get(catalogId) as IDBRequest<ActiveRecord | undefined>
+    );
+    if (!active) { transaction.abort(); throw new Error("No active package for catalog id"); }
+    transaction.objectStore(ACTIVE).delete(catalogId);
+    await transactionDone(transaction);
+  }
+
   async get(catalogId: string, artifactHash: string): Promise<InstallationRecord | undefined> {
     const transaction = this.database.transaction(PACKAGES, "readonly");
     const stored = await requestResult(

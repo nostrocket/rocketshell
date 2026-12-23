@@ -448,6 +448,14 @@ export interface WidgetGridController {
   prepareFullscreen(element: HTMLElement): void;
   reveal(element: HTMLElement): void;
   reset(): void;
+  /** Repaints screen-nav previews (including hidden windows) without changing layout. */
+  refresh(): void;
+  /** Returns the grid rectangle currently assigned to a live window element. */
+  rectOf(element: HTMLElement): WidgetRect | undefined;
+  /** Attempts to assign a saved rectangle to an element (used by undo close). */
+  place(element: HTMLElement, rect: WidgetRect): boolean;
+  /** Atomically restores a saved set of rectangles, rejecting overlaps. */
+  restoreLayout(entries: ReadonlyMap<HTMLElement, WidgetRect>): boolean;
 }
 
 export const createWidgetGrid = (
@@ -460,6 +468,7 @@ export const createWidgetGrid = (
   let profile = profileForWidth(container.getBoundingClientRect().width);
   const storedLayouts = readStoredLayouts(storage);
   const rects = new Map<HTMLElement, WidgetRect>();
+  const hiddenRects = new Map<string, WidgetRect>();
   let resize: ResizeState | null = null;
   let move: MoveState | null = null;
   let layoutCustomized = false;
@@ -539,9 +548,18 @@ export const createWidgetGrid = (
   };
 
   const onScreenNavigationClick = (event: MouseEvent): void => {
-    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>(".screen-preview") : null;
+    const target = event.target instanceof Element ? event.target : null;
+    const hidden = target?.closest<HTMLButtonElement>(".screen-preview-hidden");
+    if (hidden && screenNavigation?.contains(hidden)) {
+      const windowId = hidden.dataset.windowId;
+      if (windowId) screenNavigation.dispatchEvent(new CustomEvent("widget-restore-window", { detail: { windowId }, bubbles: true }));
+      return;
+    }
+    const button = target?.closest<HTMLButtonElement>(".screen-preview");
     if (!button || !screenNavigation?.contains(button)) return;
     scrollToPage(Number(button.dataset.page));
+    const windowId = button.dataset.windowId;
+    if (windowId) screenNavigation.dispatchEvent(new CustomEvent("widget-focus-window", { detail: { windowId }, bubbles: true }));
   };
 
   const fullscreen = (element: HTMLElement): boolean => {
@@ -608,6 +626,8 @@ export const createWidgetGrid = (
         element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || "Napplet");
       button.setAttribute("aria-label", `Screen ${page + 1}${titles.length ? `: ${titles.join(", ")}` : ""}`);
       button.title = button.getAttribute("aria-label") ?? "";
+      const firstWindowId = visible[0]?.[0].dataset.windowId;
+      if (firstWindowId) button.dataset.windowId = firstWindowId;
       for (const [, rect] of visible) {
         const miniature = document.createElement("span");
         const clippedStart = Math.max(rect.row, pageRow);
@@ -620,7 +640,28 @@ export const createWidgetGrid = (
       }
       return button;
     });
-    screenNavigation.replaceChildren(...buttons);
+    const hiddenButtons = Array.from(container.children)
+      .filter((child): child is HTMLElement => child instanceof HTMLElement &&
+        child.classList.contains("napplet-window") && child.dataset.layoutPending !== "true" &&
+        child.dataset.windowClosing !== "true" && (child.hidden || child.dataset.desktopHidden === "true"))
+      .flatMap((element) => {
+        const windowId = element.dataset.windowId;
+        if (!windowId) return [];
+        const title = element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || "Napplet";
+        const fromDesktop = element.dataset.desktopHidden === "true";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "screen-preview-hidden";
+        button.dataset.windowId = windowId;
+        button.setAttribute("aria-label", `Restore ${title}${fromDesktop ? " from desktop" : " (hidden)"}`);
+        button.title = button.getAttribute("aria-label") ?? "";
+        const mark = document.createElement("span");
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = title.slice(0, 1).toUpperCase();
+        button.append(mark);
+        return [button];
+      });
+    screenNavigation.replaceChildren(...buttons, ...hiddenButtons);
     scheduleActivePageUpdate();
   };
 
@@ -938,7 +979,17 @@ export const createWidgetGrid = (
     const added = elements.filter((element) => !rects.has(element));
     for (const element of elements) decorate(element);
     const removed = [...rects].filter(([element]) => !elements.includes(element));
-    for (const [element] of removed) rects.delete(element);
+    for (const [element, rect] of removed) {
+      const windowId = element.dataset.windowId;
+      if (element.hidden && windowId) {
+        hiddenRects.set(windowId, rect);
+        if (hiddenRects.size > 64) {
+          const oldest = hiddenRects.keys().next().value;
+          if (oldest) hiddenRects.delete(oldest);
+        }
+      }
+      rects.delete(element);
+    }
     const rowsPerPage = profile.name === "mobile" ? 1 : 2;
     const compaction = compactEmptiedWorkspaces(
       [...rects.values()],
@@ -1007,8 +1058,13 @@ export const createWidgetGrid = (
         const key = keys.get(element);
         const stored = key ? saved?.[key] : undefined;
         const occupied = [...rects.values()];
-        const placement = stored && canPlaceRect(stored, profile.columns, occupied)
-          ? { kind: "visible" as const, rect: stored, updates: new Map<number, WidgetRect>() }
+        const windowId = element.dataset.windowId;
+        const stashed = windowId ? hiddenRects.get(windowId) : undefined;
+        if (windowId && stashed) hiddenRects.delete(windowId);
+        const restored = stashed && canPlaceRect(stashed, profile.columns, occupied) ? stashed : undefined;
+        const preferred = restored ?? stored;
+        const placement = preferred && canPlaceRect(preferred, profile.columns, occupied)
+          ? { kind: "visible" as const, rect: preferred, updates: new Map<number, WidgetRect>() }
           : resolveOpeningPlacement(
             template,
             occupied,
@@ -1016,7 +1072,7 @@ export const createWidgetGrid = (
             currentVisibleRows(),
             stored
           );
-        if (stored && placement.kind === "visible" && placement.rect === stored) usedSavedLayout = true;
+        if (preferred && placement.kind === "visible" && placement.rect === preferred) usedSavedLayout = true;
         commitOpeningPlacement(element, placement);
       }
       if (usedSavedLayout) {
@@ -1041,8 +1097,13 @@ export const createWidgetGrid = (
       const template = defaults[index] ?? { column: 0, row: 0, width: 1, height: 1 };
       const stored = saved?.[keys.get(element) ?? ""];
       const occupied = [...rects.values()];
-      const placement = stored && canPlaceRect(stored, profile.columns, occupied)
-        ? { kind: "visible" as const, rect: stored, updates: new Map<number, WidgetRect>() }
+      const windowId = element.dataset.windowId;
+      const stashed = windowId ? hiddenRects.get(windowId) : undefined;
+      if (windowId && stashed) hiddenRects.delete(windowId);
+      const restored = stashed && canPlaceRect(stashed, profile.columns, occupied) ? stashed : undefined;
+      const preferred = restored ?? stored;
+      const placement = preferred && canPlaceRect(preferred, profile.columns, occupied)
+        ? { kind: "visible" as const, rect: preferred, updates: new Map<number, WidgetRect>() }
         : resolveOpeningPlacement(
           template,
           occupied,
@@ -1118,6 +1179,7 @@ export const createWidgetGrid = (
   };
 
   const onPointerDown = (event: PointerEvent): void => {
+    if (profile.name === "mobile") return;
     const handle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-resize-edge]") : null;
     const element = handle?.closest<HTMLElement>(".napplet-window");
     const startRect = element ? rects.get(element) : undefined;
@@ -1231,7 +1293,7 @@ export const createWidgetGrid = (
       const toolbar = event.target instanceof HTMLElement && event.target.matches("[data-widget-drag-handle]") ? event.target : null;
       const movingElement = toolbar?.closest<HTMLElement>(".napplet-window");
       const current = movingElement ? rects.get(movingElement) : undefined;
-      if (!toolbar || !movingElement || !current) return;
+      if (!toolbar || !movingElement || !current || profile.name === "mobile") return;
       if (!keyboardMove && (event.key === " " || event.key === "Spacebar")) {
         event.preventDefault();
         keyboardMove = { element: movingElement, startRect: current, candidate: current, placement: placementFor(movingElement, current) };
@@ -1331,6 +1393,23 @@ export const createWidgetGrid = (
 
   return {
     reset: () => reset(true, true),
+    refresh: () => { syncSnapTargets(); },
+    rectOf: (element) => rects.get(element),
+    place: (element, rect) => {
+      const applied = commitRects(new Map([[element, rect]]));
+      if (applied) {
+        layoutCustomized = true;
+        persistCurrentLayout();
+      }
+      return applied;
+    },
+    restoreLayout: (entries) => {
+      if (entries.size === 0 || !commitRects(new Map(entries))) return false;
+      layoutCustomized = true;
+      persistCurrentLayout();
+      animateLayout([...entries.keys()]);
+      return true;
+    },
     prepareFullscreen: (element) => { element.dataset.openFullscreen = "true"; },
     reveal: (element) => {
       const revealWhenLaidOut = (remainingFrames: number): void => {

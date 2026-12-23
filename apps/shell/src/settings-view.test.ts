@@ -21,9 +21,9 @@ describe("theme resolution", () => {
 });
 
 describe("tabs", () => {
-  it("exposes the three sections with unique ids", () => {
+  it("exposes every preference section with unique ids", () => {
     const ids = SETTINGS_TABS.map((tab) => tab.id);
-    expect(ids).toEqual(["appearance", "relays", "media"]);
+    expect(ids).toEqual(["appearance", "relays", "media", "installed", "shortcuts"]);
     expect(new Set(ids).size).toBe(ids.length);
   });
 });

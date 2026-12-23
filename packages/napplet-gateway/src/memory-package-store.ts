@@ -26,6 +26,11 @@ export class MemoryPackageStore implements PackageStore {
     this.#active.set(catalogId, artifactHash);
   }
 
+  async deactivate(catalogId: string): Promise<void> {
+    if (!this.#active.has(catalogId)) throw new Error("No active package for catalog id");
+    this.#active.delete(catalogId);
+  }
+
   async get(catalogId: string, artifactHash: string): Promise<InstallationRecord | undefined> {
     const record = this.#committed.get(key(catalogId, artifactHash));
     return record ? structuredClone(record) : undefined;

@@ -4,7 +4,7 @@ import { connectedRelayCount$, connectedRelays$ } from "@platform/nostr-engine";
 import { activePubkey$, activeProfile$, getSeenRelaysForEvent, signedEvents$ } from "./nostr.js";
 import { gsap } from "gsap";
 import { createSettingsView, createThemeController, type SettingsView } from "./settings-view.js";
-import { createWidgetGrid } from "./widget-layout.js";
+import { createWidgetGrid, type WidgetRect } from "./widget-layout.js";
 import { createWindowMotion } from "./window-motion.js";
 import { activateOpenWindow } from "./menu-window-activation.js";
 import { createWindowSessionStore, type WindowSession } from "./open-napplets-store.js";
@@ -13,6 +13,18 @@ import { createNappletConsoleView } from "./napplet-console-view.js";
 import { cacheBustedShellUrl, resetShellRuntime } from "./hard-reset.js";
 import { connectPreferredAccount } from "./preferred-account.js";
 import { configureCommitLink } from "./commit-link.js";
+import { createPaletteView, type PaletteView, type PaletteGroupRender } from "./palette-view.js";
+import { createLauncherView, type LauncherView } from "./launcher-view.js";
+import { filterPaletteGroups, paletteItemCount, type PaletteGroup, type PaletteItem } from "./palette-model.js";
+import { createRecentsStore, recentEntryKey } from "./recents-store.js";
+import { createToastCenter, type ToastCenter } from "./toast.js";
+import { connectionAnnouncement, describeIdentity } from "./identity-presentation.js";
+import { applyOpenProgress, createOpenSteps, type OpenProgressEvent, type OpenStep } from "./verification-steps.js";
+import { provenancePresentation, type ProvenanceInfo } from "./provenance.js";
+import { matchShortcut, platformForUserAgent, shortcutDefinitions, type ShortcutId } from "./shortcuts.js";
+import { emptyWorkspaceVisible, nextWindowId } from "./window-switcher.js";
+import type { DockLauncher } from "./dock-launchers.js";
+import type { WindowLaunchDescriptor } from "@platform/napplet-gateway";
 
 const status = document.querySelector<HTMLElement>("#status");
 const commitLink = document.querySelector<HTMLAnchorElement>("#commit-link");
@@ -30,6 +42,7 @@ const signOut = document.querySelector<HTMLButtonElement>("#sign-out");
 const accountStatus = document.querySelector<HTMLElement>("#account-status");
 const profileTrigger = document.querySelector<HTMLButtonElement>("#profile-menu-trigger");
 const profileLabel = document.querySelector<HTMLElement>("#profile-menu-label");
+const profileKindLabel = document.querySelector<HTMLElement>("#profile-kind-label");
 const profileImage = document.querySelector<HTMLImageElement>("#profile-avatar-image");
 const profileFallback = document.querySelector<HTMLElement>("#profile-avatar-fallback");
 const accountPopover = document.querySelector<HTMLElement>("#account-popover");
@@ -50,6 +63,10 @@ const signedEventDialogClose = document.querySelector<HTMLButtonElement>("#signe
 const spotlightPanel = document.querySelector<HTMLElement>("#spotlight-panel");
 const spotlightIcon = spotlightPanel?.querySelector<SVGElement>(".spotlight-icon");
 const loaderProgress = document.querySelector<HTMLElement>("#loader-progress");
+const loaderSteps = document.querySelector<HTMLOListElement>("#loader-steps");
+const loaderRelaySummary = document.querySelector<HTMLElement>("#loader-relay-summary");
+const paletteListbox = document.querySelector<HTMLElement>("#palette-listbox");
+const paletteLive = document.querySelector<HTMLElement>("#palette-live");
 const settingsTrigger = document.querySelector<HTMLButtonElement>("#settings-trigger");
 const settingsPanel = document.querySelector<HTMLElement>("#settings-panel");
 const settingsTabs = document.querySelector<HTMLElement>("#settings-tabs");
@@ -70,7 +87,30 @@ const consoleTabs = document.querySelector<HTMLElement>("#napplet-console-tabs")
 const consoleOutput = document.querySelector<HTMLElement>("#napplet-console-output");
 const consoleEmpty = document.querySelector<HTMLElement>("#napplet-console-empty");
 const hardResetTrigger = document.querySelector<HTMLButtonElement>("#hard-reset-trigger");
+const appsLauncherTrigger = document.querySelector<HTMLButtonElement>("#apps-launcher-trigger");
+const appsLauncherPanel = document.querySelector<HTMLElement>("#apps-launcher-panel");
+const appsLauncherClose = document.querySelector<HTMLButtonElement>("#apps-launcher-close");
+const appsLauncherList = document.querySelector<HTMLElement>("#apps-launcher-list");
+const appsLauncherError = document.querySelector<HTMLElement>("#apps-launcher-error");
+const appsLauncherStatus = document.querySelector<HTMLElement>("#apps-launcher-status");
+const identityKindLabel = document.querySelector<HTMLElement>("#profile-kind-label");
+const identityKindDetail = document.querySelector<HTMLElement>("#identity-kind-detail");
+const emptyWorkspace = document.querySelector<HTMLElement>("#empty-workspace");
+const emptyNewRocket = document.querySelector<HTMLButtonElement>("#empty-new-rocket");
+const emptyOpenPalette = document.querySelector<HTMLButtonElement>("#empty-open-palette");
+const emptyViewRockets = document.querySelector<HTMLButtonElement>("#empty-view-rockets");
+const emptyBrowseApps = document.querySelector<HTMLButtonElement>("#empty-browse-apps");
+const emptyPaletteShortcut = document.querySelector<HTMLElement>("#empty-palette-shortcut");
+const toastPolite = document.querySelector<HTMLElement>("#toast-region-polite");
+const toastAssertive = document.querySelector<HTMLElement>("#toast-region-assertive");
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const toastCenter: ToastCenter | null = toastPolite && toastAssertive
+  ? createToastCenter({ polite: toastPolite, assertive: toastAssertive }, reducedMotion)
+  : null;
+const notify = (options: Parameters<ToastCenter["notify"]>[0]): string | undefined => toastCenter?.notify(options);
+const shortcutPlatform = platformForUserAgent(navigator.userAgent);
+const paletteShortcutLabel = shortcutDefinitions(shortcutPlatform).find((shortcut) => shortcut.id === "open-palette")?.keysLabel ?? "Ctrl+K";
+if (emptyPaletteShortcut) emptyPaletteShortcut.textContent = paletteShortcutLabel;
 configureCommitLink(commitLink);
 const platformLoader = status?.querySelector<HTMLElement>(".platform-loader");
 const platformLoadingTween = platformLoader && !reducedMotion.matches
@@ -108,6 +148,12 @@ let accountTimeline: gsap.core.Timeline | null = null;
 let accountOpen = false;
 let relayPopoverOpen = false;
 let settingsView: SettingsView | null = null;
+let paletteView: PaletteView | null = null;
+let launcherView: LauncherView | null = null;
+let onPaletteOpened: (() => void) | null = null;
+let onLauncherOpened: (() => void) | null = null;
+let onShellShortcut: ((id: ShortcutId) => void) | null = null;
+let spotlightReturnFocus: HTMLElement | null = null;
 const signedEventsView = signedEventsTrigger && signedEventsCount && signedEventsPanel && signedEventsClose && signedEventsList && signedEventsEmpty && signedEventDialog && signedEventDialogTitle && signedEventRelaysList && signedEventRelaysEmpty && signedEventCode && signedEventDialogClose
   ? createSignedEventsView({
     trigger: signedEventsTrigger, count: signedEventsCount, panel: signedEventsPanel, close: signedEventsClose,
@@ -155,9 +201,19 @@ const setExpanded = (trigger: HTMLButtonElement | null, panel: HTMLElement | nul
   panel.hidden = !open;
 };
 
+let spotlightAutoCloseTimer: ReturnType<typeof setTimeout> | undefined;
+
+const cancelSpotlightAutoClose = (): void => {
+  if (spotlightAutoCloseTimer === undefined) return;
+  clearTimeout(spotlightAutoCloseTimer);
+  spotlightAutoCloseTimer = undefined;
+};
+
 const closeSpotlight = (): void => {
+  cancelSpotlightAutoClose();
   if (!spotlightTrigger || !spotlightPanel || spotlightPanel.hidden) return;
   spotlightTrigger.setAttribute("aria-expanded", "false");
+  paletteView?.setExpanded(false);
   gsap.killTweensOf(spotlightPanel);
   if (reducedMotion.matches) {
     spotlightPanel.hidden = true;
@@ -255,6 +311,7 @@ const openAccountMenu = (): void => {
   if (!profileTrigger || !accountPopover) return;
   closeSpotlight();
   closeRelayPopover();
+  launcherView?.close();
   accountOpen = true;
   profileTrigger.setAttribute("aria-expanded", "true");
   accountPopover.hidden = false;
@@ -272,11 +329,22 @@ const closeSettings = (): void => {
   settingsTrigger?.setAttribute("aria-expanded", "false");
 };
 
+const closeLauncher = (restoreFocus = false): void => {
+  launcherView?.close(restoreFocus);
+};
+
+const openLauncher = (): void => {
+  if (!launcherView) return;
+  closeMenus();
+  launcherView.open();
+};
+
 const openSettings = (): void => {
   if (!settingsView) return;
   closeAccountMenu();
   closeSpotlight();
   closeRelayPopover();
+  closeLauncher();
   settingsTrigger?.setAttribute("aria-expanded", "true");
   settingsView.open();
 };
@@ -287,6 +355,7 @@ const closeMenus = (): void => {
   closeSettings();
   signedEventsView?.close();
   closeRelayPopover();
+  closeLauncher();
 };
 
 window.addEventListener("pagehide", () => signedEventsView?.destroy(), { once: true });
@@ -299,10 +368,15 @@ profileActions.filter((action) => action.dataset.stub).forEach((action) => actio
 }));
 
 const openSpotlight = (): void => {
+  cancelSpotlightAutoClose();
+  const active = document.activeElement;
+  spotlightReturnFocus = active instanceof HTMLElement && !spotlightPanel?.contains(active) ? active : spotlightTrigger;
   closeMenus();
   if (!spotlightTrigger || !spotlightPanel) return;
   spotlightTrigger.setAttribute("aria-expanded", "true");
   spotlightPanel.hidden = false;
+  paletteView?.setExpanded(true);
+  onPaletteOpened?.();
   gsap.killTweensOf(spotlightPanel);
   if (reducedMotion.matches) {
     input?.focus();
@@ -317,16 +391,25 @@ const openSpotlight = (): void => {
 spotlightTrigger?.addEventListener("click", () => spotlightPanel?.hidden ? openSpotlight() : closeMenus());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    const launcherFocused = launcherView?.isOpen() === true;
     const returnFocus = settingsView?.isOpen() ? settingsTrigger
-      : spotlightPanel?.hidden === false ? spotlightTrigger
+      : spotlightPanel?.hidden === false ? (spotlightReturnFocus ?? spotlightTrigger)
         : signedEventsPanel?.hidden === false ? signedEventsTrigger
           : relayPopoverOpen ? relayStatus
-          : profileTrigger;
+            : launcherFocused ? appsLauncherTrigger
+              : profileTrigger;
     closeMenus();
     returnFocus?.focus();
-  } else if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
+    if (spotlightPanel?.hidden !== false) spotlightReturnFocus = null;
+  } else if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
     event.preventDefault();
     openSpotlight();
+  } else {
+    const shortcut = matchShortcut(event, shortcutPlatform);
+    if (shortcut && shortcut !== "open-palette" && shortcut !== "close-overlay") {
+      event.preventDefault();
+      onShellShortcut?.(shortcut);
+    }
   }
 });
 document.addEventListener("pointerdown", (event) => {
@@ -336,6 +419,7 @@ document.addEventListener("pointerdown", (event) => {
   if (relayPopover?.contains(target) || relayStatus?.contains(target)) return;
   if (signedEventsPanel?.contains(target) || signedEventsTrigger?.contains(target) || signedEventDialog?.contains(target)) return;
   if (settingsPanel?.contains(target) || settingsTrigger?.contains(target)) return;
+  if (appsLauncherPanel?.contains(target) || appsLauncherTrigger?.contains(target)) return;
   closeMenus();
 });
 
@@ -371,7 +455,11 @@ const settleLoading = (state: "success" | "error"): void => {
   }
 };
 
-void bootstrap().then(async (platform) => {
+void bootstrap({
+  onNotification: (notification) => {
+    toastCenter?.notify({ tone: notification.tone, message: notification.message });
+  }
+}).then(async (platform) => {
   platform.windows.setWindowMotion(createWindowMotion({ reducedMotion, isRestoring: () => restoringSession }));
   const nappletConsoleView = consoleTrigger && consolePanel && consoleHeader && consoleClose && consoleClear && consoleTabs && consoleOutput && consoleEmpty
     ? createNappletConsoleView({ trigger: consoleTrigger, panel: consolePanel, header: consoleHeader, close: consoleClose, clear: consoleClear, tabs: consoleTabs, output: consoleOutput, empty: consoleEmpty }, platform.windows, platform.nappletConsole, reducedMotion)
@@ -379,7 +467,8 @@ void bootstrap().then(async (platform) => {
   createThemeController({ settings: platform.settings, publishTheme: platform.publishTheme });
   if (settingsPanel && settingsTabs && settingsBody && settingsStatus) {
     settingsView = createSettingsView({
-      panel: settingsPanel, tabs: settingsTabs, body: settingsBody, status: settingsStatus, platform, reducedMotion
+      panel: settingsPanel, tabs: settingsTabs, body: settingsBody, status: settingsStatus, platform, reducedMotion,
+      onNotify: (tone, message) => { notify({ tone, message }); }
     });
     settingsTrigger?.addEventListener("click", () => { if (settingsView?.isOpen()) closeSettings(); else openSettings(); });
     settingsClose?.addEventListener("click", () => { closeSettings(); settingsTrigger?.focus(); });
@@ -394,19 +483,29 @@ void bootstrap().then(async (platform) => {
   let automaticConnectionPending = false;
   const renderIdentity = (pubkey: string | undefined, profile: { name?: string | undefined; displayName?: string | undefined; picture?: string | undefined } | undefined): void => {
     activeIdentityPubkey = pubkey;
+    const ephemeral = Boolean(pubkey) && platform.isEphemeralIdentity();
+    const presentation = describeIdentity({
+      pubkey,
+      ephemeral,
+      profileName: profile?.name,
+      displayName: profile?.displayName
+    });
     if (accountStatus) accountStatus.textContent = pubkey ? `Active: ${pubkey.slice(0, 12)}…${pubkey.slice(-8)}` : "No active identity";
     if (connectAccount) connectAccount.hidden = Boolean(pubkey);
     if (connectEphemeral) connectEphemeral.hidden = Boolean(pubkey);
     if (signOut) signOut.hidden = !pubkey;
+    profileTrigger?.setAttribute("aria-label", presentation.accessibleName);
+    if (profileKindLabel) {
+      profileKindLabel.hidden = !pubkey;
+      profileKindLabel.textContent = pubkey ? (presentation.kind === "ephemeral" ? "Ephemeral" : "Extension") : "";
+    }
+    if (identityKindDetail) identityKindDetail.textContent = presentation.detail;
+    if (profileLabel) profileLabel.textContent = presentation.triggerLabel;
+    if (profileFallback) profileFallback.textContent = presentation.avatarFallback;
     if (!pubkey) {
-      if (profileLabel) profileLabel.textContent = "Not connected";
-      if (profileFallback) profileFallback.textContent = "R";
       if (profileImage) { profileImage.hidden = true; profileImage.removeAttribute("src"); }
       return;
     }
-    const name = platform.isEphemeralIdentity() ? "ephemeral" : profile?.displayName || profile?.name;
-    if (profileLabel) profileLabel.textContent = name || `${pubkey.slice(0, 8)}…`;
-    if (profileFallback) profileFallback.textContent = (name || pubkey).slice(0, 2).toUpperCase();
     if (profileImage) {
       const picture = profile?.picture;
       const validPicture = picture && (() => { try { return ["https:", "http:"].includes(new URL(picture).protocol); } catch { return false; } })();
@@ -441,10 +540,16 @@ void bootstrap().then(async (platform) => {
       nip07Available: Boolean(nip07),
       connectExtension: () => platform.connectExtension(),
       connectEphemeral: () => platform.connectEphemeral()
+    }).then((result) => {
+      const message = connectionAnnouncement(result.method);
+      if (accountStatus) accountStatus.textContent = message;
+      notify({ tone: "success", message });
     }).catch((error: unknown) => {
       console.error("Automatic account connection failed", { error });
-      if (profileLabel) profileLabel.textContent = "Not connected";
-      if (accountStatus) accountStatus.textContent = error instanceof Error ? error.message : "Unable to create identity";
+      renderIdentity(undefined, undefined);
+      const message = error instanceof Error ? error.message : "Unable to create identity";
+      if (accountStatus) accountStatus.textContent = message;
+      notify({ tone: "error", message: "Connection failed: " + message });
       openAccountMenu();
     }).finally(() => {
       automaticConnectionPending = false;
@@ -456,8 +561,15 @@ void bootstrap().then(async (platform) => {
     connectAccount.disabled = true;
     if (accountStatus) accountStatus.textContent = "Waiting for Nostr extension…";
     void platform.connectExtension()
+      .then(() => {
+        const message = connectionAnnouncement("nip07");
+        if (accountStatus) accountStatus.textContent = message;
+        notify({ tone: "success", message });
+      })
       .catch((error: unknown) => {
-        if (accountStatus) accountStatus.textContent = error instanceof Error ? error.message : "Unable to connect Nostr extension";
+        const message = error instanceof Error ? error.message : "Unable to connect Nostr extension";
+        if (accountStatus) accountStatus.textContent = message;
+        notify({ tone: "error", message: "Connection failed: " + message });
       })
       .finally(() => { connectAccount.disabled = false; });
   });
@@ -465,16 +577,62 @@ void bootstrap().then(async (platform) => {
     connectEphemeral.disabled = true;
     if (accountStatus) accountStatus.textContent = "Creating ephemeral identity…";
     void platform.connectEphemeral()
+      .then(() => {
+        const message = connectionAnnouncement("ephemeral");
+        if (accountStatus) accountStatus.textContent = message;
+        notify({ tone: "success", message });
+      })
       .catch((error: unknown) => {
-        if (accountStatus) accountStatus.textContent = error instanceof Error ? error.message : "Unable to create ephemeral identity";
+        const message = error instanceof Error ? error.message : "Unable to create ephemeral identity";
+        if (accountStatus) accountStatus.textContent = message;
+        notify({ tone: "error", message: "Connection failed: " + message });
       })
       .finally(() => { connectEphemeral.disabled = false; });
   });
-  signOut?.addEventListener("click", () => { platform.signOut(); closeMenus(); });
+  signOut?.addEventListener("click", () => { platform.signOut(); closeMenus(); notify({ tone: "info", message: "Signed out." }); });
 
   const windowSessions = createWindowSessionStore(localStorage);
   const initialSession = windowSessions.get();
+  const recentsStore = createRecentsStore(localStorage);
+  let paletteGroups: readonly PaletteGroup[] = [];
+  let launchersCache: readonly DockLauncher[] = [];
+  let refreshPaletteData: (error?: string) => Promise<void> = async () => {};
 
+  const setLoaderSteps = (steps: readonly OpenStep[], relayDetail?: string): void => {
+    if (!loaderSteps) return;
+    loaderSteps.hidden = false;
+    loaderSteps.replaceChildren(...steps.map((step) => {
+      const item = document.createElement("li");
+      item.className = "loader-step";
+      item.dataset.state = step.state;
+      item.dataset.stage = step.id;
+      const label = document.createElement("span");
+      label.className = "loader-step-label";
+      label.textContent = step.label;
+      item.append(label);
+      if (step.detail) {
+        const detail = document.createElement("span");
+        detail.className = "loader-step-detail";
+        detail.textContent = step.detail;
+        item.append(detail);
+      }
+      return item;
+    }));
+    if (loaderRelaySummary) {
+      loaderRelaySummary.hidden = !relayDetail;
+      loaderRelaySummary.textContent = relayDetail ?? "";
+    }
+  };
+  const resetLoaderSteps = (): void => {
+    if (loaderSteps) {
+      loaderSteps.hidden = true;
+      loaderSteps.replaceChildren();
+    }
+    if (loaderRelaySummary) {
+      loaderRelaySummary.hidden = true;
+      loaderRelaySummary.textContent = "";
+    }
+  };
 
   const openCoordinate = async (
     requestedCoordinate?: string,
@@ -484,27 +642,60 @@ void bootstrap().then(async (platform) => {
     if (!input || !button) return;
     const coordinate = (requestedCoordinate ?? input.value).trim();
     if (!coordinate && !installedCatalogId) return;
+    const direct = !installedCatalogId;
+    let steps = createOpenSteps();
+    let receivedProgress = false;
+    let relaySummary: string | undefined;
     button.disabled = true;
     button.textContent = "Opening…";
     input.setAttribute("aria-invalid", "false");
     setLoaderStatus(installedCatalogId ? "Opening verified package…" : "Resolving signed manifest and verifying package…", "busy");
+    if (direct) setLoaderSteps(steps);
+    else resetLoaderSteps();
     animateLoading();
     try {
       const opened = installedCatalogId
         ? await platform.openInstalled(installedCatalogId, { deferLayout })
-        : await platform.installAndOpen(coordinate);
+        : await platform.installAndOpen(coordinate, {
+          onProgress: (event: OpenProgressEvent) => {
+            receivedProgress = true;
+            steps = applyOpenProgress(steps, event);
+            if (event.stage === "resolve-manifest" && event.detail !== undefined) relaySummary = event.detail;
+            setLoaderSteps(steps, relaySummary);
+          }
+        });
       platform.windows.setLaunchDescriptor(opened.windowId, installedCatalogId
         ? { type: "installed", catalogId: opened.catalogId }
         : { type: "direct", coordinate });
+      if (direct && !receivedProgress) resetLoaderSteps();
       if (coordinate && (!requestedCoordinate || input.value.trim() === coordinate)) input.value = "";
       setLoaderStatus(`Opened ${opened.title}.`, "success");
       settleLoading("success");
-      setTimeout(() => closeMenus(), 500);
+      try {
+        if (installedCatalogId) recentsStore.add({ kind: "installed", catalogId: opened.catalogId, title: opened.title });
+        else if (coordinate) recentsStore.add({ kind: "coordinate", coordinate, title: opened.title });
+      } catch { /* recents storage is optional */ }
+      if (paletteView && spotlightPanel?.hidden === false) void refreshPaletteData();
+      notify({ tone: "success", message: `Opened ${opened.title}.` });
+      if (spotlightPanel && spotlightPanel.hidden === false) {
+        cancelSpotlightAutoClose();
+        spotlightAutoCloseTimer = setTimeout(() => {
+          spotlightAutoCloseTimer = undefined;
+          if (spotlightPanel && spotlightPanel.hidden === false) closeSpotlight();
+        }, 500);
+      }
       return opened.windowId;
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to open Napplet";
       input.setAttribute("aria-invalid", "true");
-      setLoaderStatus(error instanceof Error ? error.message : "Unable to open Napplet", "error");
+      setLoaderStatus(message, "error");
+      if (direct) {
+        if (receivedProgress) setLoaderSteps(steps, relaySummary);
+        else resetLoaderSteps();
+      }
       settleLoading("error");
+      paletteView?.announce(message);
+      notify({ tone: "error", message: "Could not open Napplet: " + message });
     } finally {
       button.disabled = false;
       button.textContent = "Open Napplet";
@@ -539,6 +730,7 @@ void bootstrap().then(async (platform) => {
     }).catch((error: unknown) => {
       console.error("Opening DAG viewer from menu bar failed", { dTag: "navigate-problem-tree", error });
       setLoaderStatus(error instanceof Error ? error.message : "Unable to open DAG viewer", "error");
+      notify({ tone: "error", message: "Unable to open DAG viewer: " + (error instanceof Error ? error.message : "unknown error") });
     }).finally(() => {
       dagViewerTrigger.disabled = false;
       dagViewerTrigger.removeAttribute("aria-busy");
@@ -555,6 +747,7 @@ void bootstrap().then(async (platform) => {
     }).catch((error: unknown) => {
       console.error("Opening Rocket viewer from menu bar failed", { dTag: "nostrocket-state", error });
       setLoaderStatus(error instanceof Error ? error.message : "Unable to open Rocket viewer", "error");
+      notify({ tone: "error", message: "Unable to open Rocket viewer: " + (error instanceof Error ? error.message : "unknown error") });
     }).finally(() => {
       rocketsViewerTrigger.disabled = false;
       rocketsViewerTrigger.removeAttribute("aria-busy");
@@ -571,12 +764,481 @@ void bootstrap().then(async (platform) => {
     }).catch((error: unknown) => {
       console.error("Opening Rocket creator from menu bar failed", { dTag: "create-rocket", error });
       setLoaderStatus(error instanceof Error ? error.message : "Unable to open Rocket creator", "error");
+      notify({ tone: "error", message: "Unable to open Rocket creator: " + (error instanceof Error ? error.message : "unknown error") });
     }).finally(() => {
       newRocketTrigger.disabled = false;
       newRocketTrigger.removeAttribute("aria-busy");
     });
   });
 
+  const loadLaunchers = async (): Promise<{ readonly launchers: readonly DockLauncher[]; readonly error?: string }> => {
+    try {
+      const launchers = await platform.dockLaunchers();
+      launchersCache = launchers;
+      return { launchers };
+    } catch (error) {
+      console.error("Loading installed app launchers failed", { error });
+      return { launchers: [], error: error instanceof Error ? error.message : "Unable to load installed apps" };
+    }
+  };
+
+  const refreshLauncher = async (): Promise<void> => {
+    const { launchers, error } = await loadLaunchers();
+    launcherView?.render(launchers, error);
+    if (error) notify({ tone: "error", message: "Installed apps could not be loaded: " + error });
+  };
+
+  const openLauncherByDTag = async (dTag: string, label: string, fullscreen = false): Promise<void> => {
+    try {
+      const launchers = await platform.dockLaunchers();
+      const launcher = launchers.find(({ dTag: candidate }) => candidate === dTag);
+      if (!launcher) throw new Error(label + " is not installed");
+      await openMenuLauncher(launcher, fullscreen);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to open " + label;
+      console.error("Opening launcher failed", { dTag, label, error });
+      setLoaderStatus(message, "error");
+      notify({ tone: "error", message: "Unable to open " + label + ": " + message });
+    }
+  };
+
+  const shellActionItems = (): readonly PaletteItem[] => [
+    { id: "action:new-rocket", group: "actions", label: "New Rocket", description: "Open Rocket creator in a fullscreen workspace", keywords: ["create", "rocket", "new"], hint: "Action" },
+    { id: "action:view-rockets", group: "actions", label: "View Rockets", description: "Open the Rocket viewer", keywords: ["rockets", "nostrocket", "view"], hint: "Action" },
+    { id: "action:problem-tracker", group: "actions", label: "Problem Tracker", description: "Open the Nostrocket problem tree", keywords: ["dag", "problem", "tree"], hint: "Action" },
+    { id: "action:preferences", group: "actions", label: "Preferences", description: "Theme, relays, media servers, installed apps, and shortcuts", keywords: ["settings", "preferences"], hint: "Action" },
+    { id: "action:toggle-theme", group: "actions", label: "Toggle theme", description: "Switch between light and dark shell theme", keywords: ["theme", "dark", "light"], hint: "Action" },
+    { id: "action:signed-events", group: "actions", label: "Open signed events", description: "Review events signed this session", keywords: ["events", "signatures", "signed"], hint: "Action" },
+    { id: "action:napplet-console", group: "actions", label: "Open Napplet console", description: "View live output from open napplets", keywords: ["console", "logs", "output"], hint: "Action" },
+    { id: "action:hard-reset", group: "actions", label: "Hard reset shell", description: "Clear shell cache and reload", keywords: ["reset", "cache", "reload"], hint: "Action" }
+  ];
+
+  const activatePaletteItem = (item: PaletteItem): void => {
+    closeMenus();
+    if (item.id.startsWith("window:")) {
+      const windowId = item.id.slice("window:".length);
+      const managed = platform.windows.findByWindowId(windowId);
+      if (!managed) {
+        notify({ tone: "error", message: "That window is no longer open." });
+        return;
+      }
+      if (managed.element.dataset.desktopHidden === "true") delete managed.element.dataset.desktopHidden;
+      if (managed.element.hidden) platform.windows.show(windowId);
+      platform.windows.activate(windowId);
+      widgetGrid?.reveal(managed.element);
+      widgetGrid?.refresh();
+      return;
+    }
+    if (item.id.startsWith("app:")) {
+      const catalogId = item.id.slice("app:".length);
+      const launcher = launchersCache.find((candidate) => candidate.catalogId === catalogId);
+      if (launcher) {
+        void openMenuLauncher(launcher);
+        return;
+      }
+      void openCoordinate(undefined, catalogId);
+      return;
+    }
+    if (item.id.startsWith("recent:")) {
+      const key = item.id.slice("recent:".length);
+      const entry = recentsStore.get().find((candidate) => recentEntryKey(candidate) === key);
+      if (!entry) return;
+      if (entry.kind === "installed") void openCoordinate(undefined, entry.catalogId);
+      else void openCoordinate(entry.coordinate);
+      return;
+    }
+    switch (item.id) {
+      case "action:new-rocket":
+        void openLauncherByDTag("create-rocket", "Rocket creator", true);
+        break;
+      case "action:view-rockets":
+        void openLauncherByDTag("nostrocket-state", "Rocket viewer");
+        break;
+      case "action:problem-tracker":
+        void openLauncherByDTag("navigate-problem-tree", "DAG viewer");
+        break;
+      case "action:preferences":
+        openSettings();
+        break;
+      case "action:toggle-theme": {
+        const currentTheme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+        const nextTheme = currentTheme === "light" ? "dark" : "light";
+        platform.settings.update({ theme: nextTheme });
+        notify({ tone: "success", message: "Theme set to " + nextTheme + "." });
+        break;
+      }
+      case "action:signed-events":
+        if (signedEventsPanel?.hidden !== false) signedEventsTrigger?.click();
+        break;
+      case "action:napplet-console":
+        if (consolePanel?.hidden !== false) consoleTrigger?.click();
+        break;
+      case "action:hard-reset":
+        hardResetTrigger?.click();
+        break;
+    }
+  };
+
+  if (form && input && paletteListbox && paletteLive) {
+    paletteView = createPaletteView({
+      elements: { form, input, listbox: paletteListbox, live: paletteLive },
+      onActivate: (item) => activatePaletteItem(item),
+      onSubmitCoordinate: () => { void openCoordinate(); }
+    });
+    input.addEventListener("input", () => { renderPalette(); });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Delete") return;
+      const active = paletteView?.getActiveItem();
+      if (!active || active.group !== "recents") return;
+      const key = active.id.slice("recent:".length);
+      const entry = recentsStore.get().find((candidate) => recentEntryKey(candidate) === key);
+      if (!entry) return;
+      event.preventDefault();
+      recentsStore.remove(entry);
+      void refreshPaletteData().then(() => paletteView?.announce("Removed from recent apps."));
+    });
+  }
+  onPaletteOpened = () => { void refreshPaletteData(); };
+
+  const renderPalette = (errorMessage?: string): void => {
+    if (!paletteView) return;
+    const query = input?.value ?? "";
+    const filtered = filterPaletteGroups(paletteGroups, query);
+    const groups: PaletteGroupRender[] = filtered.map((group) => ({
+      id: group.id,
+      label: group.label,
+      items: group.items,
+      ...(group.id === "recents" && group.items.length > 0
+        ? {
+          action: {
+            label: "Clear recents",
+            ariaLabel: "Clear recent Napplets",
+            onActivate: () => {
+              recentsStore.clear();
+              void refreshPaletteData();
+              paletteView?.announce("Cleared recent Napplets.");
+            }
+          }
+        }
+        : {})
+    }));
+    paletteView.update(groups, errorMessage);
+  };
+
+  refreshPaletteData = async (): Promise<void> => {
+    if (!paletteView) return;
+    const { launchers, error } = await loadLaunchers();
+    launcherView?.render(launchers, error);
+    const windowsItems: PaletteItem[] = platform.windows.listWindowIds().flatMap((windowId) => {
+      const managed = platform.windows.findByWindowId(windowId);
+      if (!managed) return [];
+      const title = managed.element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || "Napplet";
+      const hidden = managed.element.hidden || managed.element.dataset.desktopHidden === "true";
+      const focused = platform.windows.focusedWindowId === windowId;
+      return [{
+        id: "window:" + windowId,
+        group: "windows",
+        label: title,
+        description: hidden ? "Hidden window" : focused ? "Focused window" : "Open window",
+        keywords: ["window", title],
+        hint: hidden ? "Hidden" : "Window",
+        initial: title.slice(0, 1).toLocaleUpperCase()
+      }];
+    });
+    const appsItems: PaletteItem[] = launchers.map((launcher) => ({
+      id: "app:" + launcher.catalogId,
+      group: "apps",
+      label: launcher.title,
+      description: launcher.builtIn ? "Built-in app" : "Remote manifest-verified app",
+      keywords: ["app", "launcher", launcher.title, ...(launcher.dTag ? [launcher.dTag] : [])],
+      hint: launcher.builtIn ? "Built-in" : "Verified",
+      ...(launcher.iconUrl ? { iconUrl: launcher.iconUrl } : {}),
+      initial: launcher.initial
+    }));
+    const recentItems: PaletteItem[] = recentsStore.get().map((entry) => ({
+      id: "recent:" + recentEntryKey(entry),
+      group: "recents",
+      label: entry.title,
+      description: entry.kind === "installed" ? "Recently opened installed app" : entry.coordinate,
+      keywords: ["recent", entry.title],
+      hint: "Recent",
+      initial: entry.title.slice(0, 1).toLocaleUpperCase()
+    }));
+    paletteGroups = [
+      { id: "windows", label: "Open windows", items: windowsItems },
+      { id: "apps", label: "Installed apps", items: appsItems },
+      { id: "recents", label: "Recent", items: recentItems },
+      { id: "actions", label: "Shell actions", items: shellActionItems() }
+    ];
+    renderPalette(error ? "Could not load installed apps: " + error : undefined);
+  };
+
+  if (appsLauncherTrigger && appsLauncherPanel && appsLauncherClose && appsLauncherList && appsLauncherError && appsLauncherStatus) {
+    launcherView = createLauncherView({
+      elements: {
+        trigger: appsLauncherTrigger,
+        panel: appsLauncherPanel,
+        close: appsLauncherClose,
+        list: appsLauncherList,
+        error: appsLauncherError,
+        status: appsLauncherStatus
+      },
+      reducedMotion,
+      onBeforeOpen: () => {
+        closeAccountMenu();
+        closeSpotlight();
+        closeSettings();
+        signedEventsView?.close();
+        closeRelayPopover();
+      },
+      onOpen: (launcher) => { void openMenuLauncher(launcher); }
+    });
+    void refreshLauncher();
+  }
+
+  const unsubscribeInstallations = platform.onInstallationsChanged(() => {
+    provenanceByCatalog.clear();
+    void refreshLauncher();
+    if (paletteView && spotlightPanel?.hidden === false) void refreshPaletteData();
+  });
+  window.addEventListener("pagehide", () => unsubscribeInstallations(), { once: true });
+
+  const updateEmptyWorkspace = (): void => {
+    if (!emptyWorkspace) return;
+    const empty = emptyWorkspaceVisible(platform.windows.listWindowIds().length);
+    if (!empty) {
+      gsap.killTweensOf(emptyWorkspace);
+      emptyWorkspace.hidden = true;
+      return;
+    }
+    if (!emptyWorkspace.hidden) return;
+    emptyWorkspace.hidden = false;
+    if (reducedMotion.matches) return;
+    gsap.fromTo(emptyWorkspace,
+      { autoAlpha: 0, y: 14 },
+      { autoAlpha: 1, y: 0, duration: .34, ease: "power3.out", clearProps: "opacity,visibility,transform" }
+    );
+  };
+  emptyNewRocket?.addEventListener("click", () => newRocketTrigger?.click());
+  emptyOpenPalette?.addEventListener("click", () => openSpotlight());
+  emptyViewRockets?.addEventListener("click", () => rocketsViewerTrigger?.click());
+  emptyBrowseApps?.addEventListener("click", () => openLauncher());
+
+  const restoreWindowFromScreenNav = (event: Event): void => {
+    const detail = (event as CustomEvent<{ readonly windowId?: string }>).detail;
+    const windowId = detail?.windowId;
+    if (!windowId) return;
+    const managed = platform.windows.findByWindowId(windowId);
+    if (!managed) return;
+    if (managed.element.dataset.desktopHidden === "true") delete managed.element.dataset.desktopHidden;
+    if (managed.element.hidden) platform.windows.show(windowId);
+    platform.windows.activate(windowId);
+    widgetGrid?.refresh();
+  };
+  const focusWindowFromScreenNav = (event: Event): void => {
+    const detail = (event as CustomEvent<{ readonly windowId?: string }>).detail;
+    const windowId = detail?.windowId;
+    if (!windowId) return;
+    const managed = platform.windows.findByWindowId(windowId);
+    if (!managed || managed.element.hidden || managed.element.dataset.desktopHidden === "true") return;
+    platform.windows.activate(windowId);
+  };
+  screenNavigation?.addEventListener("widget-restore-window", restoreWindowFromScreenNav);
+  screenNavigation?.addEventListener("widget-focus-window", focusWindowFromScreenNav);
+
+  type ManagedWindow = NonNullable<ReturnType<typeof platform.windows.findByWindowId>>;
+  const provenanceByCatalog = new Map<string, ProvenanceInfo | null>();
+  const decorateWindowProvenance = async (managed: ManagedWindow): Promise<void> => {
+    const catalogId = managed.identity.catalogId;
+    let info = provenanceByCatalog.get(catalogId);
+    if (info === undefined) {
+      let loaded = false;
+      try {
+        const apps = await platform.installedApps();
+        for (const app of apps) {
+          provenanceByCatalog.set(app.catalogId, {
+            provenance: app.builtIn ? "local" : "remote",
+            ...(app.authorPubkey ? { authorPubkey: app.authorPubkey } : {})
+          });
+        }
+        loaded = true;
+      } catch { /* leave provenance unknown; never label unverified data */ }
+      if (loaded && provenanceByCatalog.get(catalogId) === undefined) provenanceByCatalog.set(catalogId, null);
+      info = provenanceByCatalog.get(catalogId);
+    }
+    if (!managed.element.isConnected) return;
+    const toolbar = managed.element.querySelector<HTMLElement>(".napplet-window-toolbar");
+    if (!toolbar) return;
+    let badge = toolbar.querySelector<HTMLElement>(".napplet-provenance");
+    const presentation = info ? provenancePresentation(info) : undefined;
+    if (!presentation) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "napplet-provenance";
+      toolbar.querySelector(".napplet-window-title")?.after(badge);
+    }
+    badge.textContent = presentation.visibleLabel;
+    badge.dataset.provenance = presentation.kind;
+    badge.setAttribute("aria-label", presentation.accessibleLabel);
+    badge.title = presentation.title;
+  };
+
+  interface WindowMetadata {
+    readonly catalogId: string;
+    readonly launch: WindowLaunchDescriptor;
+    readonly title: string;
+    readonly order: number;
+    readonly rect: WidgetRect | undefined;
+    readonly hidden: boolean;
+    readonly desktopHidden: boolean;
+  }
+  interface ClosedWindowRecord extends WindowMetadata {
+    readonly windowId: string;
+    readonly siblings: readonly { readonly windowId: string; readonly rect: WidgetRect | undefined }[];
+  }
+  const windowMetadata = new Map<string, WindowMetadata>();
+  const closedWindows: ClosedWindowRecord[] = [];
+  const parseGridRect = (element: Element | null): WidgetRect | undefined => {
+    if (!(element instanceof HTMLElement)) return undefined;
+    const columnMatch = /^(\d+)\s*\/\s*span\s+(\d+)$/.exec(element.style.gridColumn);
+    const rowMatch = /^(\d+)\s*\/\s*span\s+(\d+)$/.exec(element.style.gridRow);
+    if (!columnMatch || !rowMatch) return undefined;
+    return {
+      column: Number(columnMatch[1]) - 1,
+      width: Number(columnMatch[2]),
+      row: Number(rowMatch[1]) - 1,
+      height: Number(rowMatch[2])
+    };
+  };
+  const syncWindowMetadata = (): void => {
+    const ids = platform.windows.listWindowIds();
+    const current = new Set(ids);
+    for (const [id, meta] of [...windowMetadata]) {
+      if (current.has(id)) continue;
+      const element = windowsContainer?.querySelector<HTMLElement>('.napplet-window[data-window-id="' + CSS.escape(id) + '"]') ?? null;
+      const rect = (element ? widgetGrid?.rectOf(element) : undefined) ?? parseGridRect(element) ?? meta.rect;
+      const hidden = element ? element.hidden : meta.hidden;
+      const desktopHidden = element ? element.dataset.desktopHidden === "true" : meta.desktopHidden;
+      if (!restoringSession) {
+        const siblings = platform.windows.listWindowIds().flatMap((siblingId) => {
+          const sibling = platform.windows.findByWindowId(siblingId);
+          const siblingRect = (sibling ? widgetGrid?.rectOf(sibling.element) ?? parseGridRect(sibling.element) : undefined) ?? windowMetadata.get(siblingId)?.rect;
+          return siblingRect ? [{ windowId: siblingId, rect: siblingRect }] : [];
+        });
+        closedWindows.push({ ...meta, windowId: id, rect, hidden, desktopHidden, siblings });
+        if (closedWindows.length > 20) closedWindows.shift();
+      }
+      windowMetadata.delete(id);
+    }
+    ids.forEach((id, index) => {
+      const managed = platform.windows.findByWindowId(id);
+      if (!managed?.launch) return;
+      const existing = windowMetadata.get(id);
+      const title = managed.element.querySelector<HTMLElement>(".napplet-window-title")?.textContent?.trim() || existing?.title || "Napplet";
+      const rect = widgetGrid?.rectOf(managed.element) ?? parseGridRect(managed.element) ?? existing?.rect;
+      windowMetadata.set(id, {
+        catalogId: managed.identity.catalogId,
+        launch: managed.launch,
+        title,
+        order: index,
+        rect,
+        hidden: managed.element.hidden,
+        desktopHidden: managed.element.dataset.desktopHidden === "true"
+      });
+      void decorateWindowProvenance(managed);
+    });
+  };
+
+  const visibleWindowIds = (): readonly string[] => platform.windows.listWindowIds().filter((id) => {
+    const managed = platform.windows.findByWindowId(id);
+    return managed !== undefined && !managed.element.hidden && managed.element.dataset.desktopHidden !== "true";
+  });
+  const switchWindowFocus = (direction: "next" | "previous"): void => {
+    const ids = visibleWindowIds();
+    if (ids.length === 0) {
+      notify({ tone: "info", message: "No visible windows to switch to." });
+      return;
+    }
+    const targetId = nextWindowId(ids, platform.windows.focusedWindowId, direction);
+    if (!targetId) return;
+    const target = platform.windows.findByWindowId(targetId);
+    platform.windows.activate(targetId);
+    if (target) widgetGrid?.reveal(target.element);
+  };
+  const toggleShowDesktop = (): void => {
+    const managed = platform.windows.listWindowIds().flatMap((id) => {
+      const candidate = platform.windows.findByWindowId(id);
+      return candidate ? [candidate] : [];
+    });
+    if (managed.length === 0) {
+      notify({ tone: "info", message: "No windows are open." });
+      return;
+    }
+    const shownDesktopHidden = managed.some((candidate) => candidate.element.dataset.desktopHidden === "true");
+    if (shownDesktopHidden) {
+      for (const candidate of managed) delete candidate.element.dataset.desktopHidden;
+      notify({ tone: "success", message: "Restored desktop windows." });
+    } else {
+      let hiddenCount = 0;
+      for (const candidate of managed) {
+        if (candidate.element.hidden) continue;
+        candidate.element.dataset.desktopHidden = "true";
+        hiddenCount += 1;
+      }
+      if (hiddenCount === 0) {
+        notify({ tone: "info", message: "No visible windows to hide." });
+        return;
+      }
+      notify({ tone: "info", message: "Desktop shown. Press the shortcut again to restore windows." });
+    }
+    widgetGrid?.refresh();
+  };
+  const undoLastClose = async (): Promise<void> => {
+    const record = closedWindows.pop();
+    if (!record) {
+      notify({ tone: "info", message: "Nothing to undo." });
+      return;
+    }
+    try {
+      // The closing iframe still owns the old window id during its exit presentation, so the
+      // restored window takes a fresh id and keeps its session position and geometry instead.
+      const opened = await platform.openInstalled(record.catalogId);
+      platform.windows.setLaunchDescriptor(opened.windowId, record.launch);
+      const managed = platform.windows.findByWindowId(opened.windowId);
+      if (!managed) throw new Error("Restored window is unavailable");
+      const layoutEntries = new Map<HTMLElement, WidgetRect>();
+      for (const sibling of record.siblings) {
+        const siblingManaged = platform.windows.findByWindowId(sibling.windowId);
+        if (siblingManaged && sibling.rect) layoutEntries.set(siblingManaged.element, sibling.rect);
+      }
+      if (record.rect) layoutEntries.set(managed.element, record.rect);
+      if (layoutEntries.size > 0) widgetGrid?.restoreLayout(layoutEntries);
+      if (record.hidden) managed.element.hidden = true;
+      if (record.desktopHidden) managed.element.dataset.desktopHidden = "true";
+      // Session/screen order comes from the window manager; moving a loaded iframe in the DOM
+      // would reload it and trip the NIP-5D second-load revocation.
+      platform.windows.reorder(opened.windowId, record.order);
+      widgetGrid?.refresh();
+      if (!managed.element.hidden && managed.element.dataset.desktopHidden !== "true") {
+        platform.windows.activate(opened.windowId);
+        widgetGrid?.reveal(managed.element);
+      }
+      notify({ tone: "success", message: "Restored " + opened.title + "." });
+    } catch (error) {
+      console.error("Unable to restore closed window", { error });
+      const message = error instanceof Error ? error.message : "Unable to restore window";
+      notify({ tone: "error", message: "Could not restore window: " + message });
+    }
+  };
+  onShellShortcut = (id: ShortcutId): void => {
+    if (id === "previous-window") switchWindowFocus("previous");
+    else if (id === "next-window") switchWindowFocus("next");
+    else if (id === "show-desktop") toggleShowDesktop();
+    else if (id === "undo-close") void undoLastClose();
+  };
 
   const currentSession = (): WindowSession => {
     const windows = platform.windows.listWindowIds().flatMap((windowId) => {
@@ -596,9 +1258,17 @@ void bootstrap().then(async (platform) => {
     };
   };
   const unsubscribeWindows = platform.windows.onWindowsChanged(() => {
-    if (!restoringSession) windowSessions.set(currentSession());
+    if (restoringSession) return;
+    syncWindowMetadata();
+    windowSessions.set(currentSession());
+    updateEmptyWorkspace();
   });
-  window.addEventListener("pagehide", () => { unsubscribeWindows(); nappletConsoleView?.close(); }, { once: true });
+  window.addEventListener("pagehide", () => {
+    unsubscribeWindows();
+    onShellShortcut = null;
+    nappletConsoleView?.close();
+    toastCenter?.destroy();
+  }, { once: true });
 
   form?.addEventListener("submit", (event) => { event.preventDefault(); void openCoordinate(); });
   platformLoadingTween?.kill();
@@ -633,12 +1303,15 @@ void bootstrap().then(async (platform) => {
       if (managed) managed.element.hidden = saved.hidden;
     }
     const focusedId = initialSession.focusedWindowId ? restoredIds.get(initialSession.focusedWindowId) : undefined;
-    if (focusedId) platform.windows.findByWindowId(focusedId)?.iframe.focus();
+    if (focusedId) platform.windows.activate(focusedId);
   })().catch((error: unknown) => {
     console.error("Unable to restore saved Napplet session", error);
   }).finally(() => {
     restoringSession = false;
+    syncWindowMetadata();
     windowSessions.set(currentSession());
+    updateEmptyWorkspace();
+    widgetGrid?.refresh();
   });
 }).catch((error: unknown) => {
   const message = `Startup failed: ${error instanceof Error ? error.message : "unknown error"}`;

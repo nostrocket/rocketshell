@@ -3,6 +3,7 @@ import {
   computeCatalogId,
   fetchVerifiedArtifact,
   verifyManifestEvent,
+  type ArtifactFetchProgress,
   type EventVerifier,
   type SignedManifestEvent,
 } from "@platform/napplet-manifest";
@@ -23,6 +24,8 @@ export interface RemotePackageOptions {
   readonly wiredDomains?: readonly string[];
   readonly missingRequiredDomainPolicy?: "reject" | "warn";
   readonly onWarning?: (warning: string) => void;
+  /** Presentation-only observation of real artifact fetch and verification attempts. */
+  readonly onArtifactProgress?: (progress: ArtifactFetchProgress) => void;
   readonly now?: () => number;
   readonly randomId?: () => string;
   /** Explicitly replace a committed record with the same catalog id and artifact hash. */
@@ -54,6 +57,7 @@ export async function installRemotePackage(
       ...(options.fallbackServers !== undefined ? { fallbackServers: options.fallbackServers } : {}),
       ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
       ...(options.fetch !== undefined ? { fetchImpl: options.fetch } : {}),
+      ...(options.onArtifactProgress !== undefined ? { onProgress: options.onArtifactProgress } : {}),
       signal: controller.signal,
     });
   } finally {

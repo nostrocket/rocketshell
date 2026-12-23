@@ -471,6 +471,7 @@ describe("package gateway", () => {
       listActive: store.listActive.bind(store),
       getArtifact: store.getArtifact.bind(store),
       discard: store.discard.bind(store),
+      deactivate: store.deactivate.bind(store),
     };
     expect(await routeNappletRequest(new Request("https://host.test" + url), "/project/", tamperedStore)).toMatchObject({ status: 404 });
   });

@@ -3,9 +3,13 @@ import { gsap } from "gsap";
 import type { ShellSettings, ShellSettingsStore, ThemePreference } from "@platform/host-services";
 import { activePubkey$, mailboxes$, normalizeMediaServer, normalizeRelay, ownBlossomServers$, relayLimit } from "./nostr.js";
 import type { BrowserPlatform } from "./platform.js";
+import { connectionAnnouncement } from "./identity-presentation.js";
+import { readRemovedAppIds } from "./installed-apps.js";
+import { describeDomain, provenancePresentation, shortPubkey } from "./provenance.js";
+import { platformForUserAgent, shortcutDefinitions } from "./shortcuts.js";
 
 export type ResolvedTheme = "light" | "dark";
-export type SettingsTab = "appearance" | "relays" | "media";
+export type SettingsTab = "appearance" | "relays" | "media" | "installed" | "shortcuts";
 
 /** Which locally persisted list a section edits. */
 type LocalListKey = "backupRelays" | "lookupRelays" | "backupBlossomServers";
@@ -19,7 +23,9 @@ export const THEME_OPTIONS: readonly { readonly id: ThemePreference; readonly la
 export const SETTINGS_TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "relays", label: "Relays" },
-  { id: "media", label: "Media servers" }
+  { id: "media", label: "Media servers" },
+  { id: "installed", label: "Installed apps" },
+  { id: "shortcuts", label: "Shortcuts" }
 ];
 
 /** "system" follows the OS; an explicit choice always wins. */
@@ -60,7 +66,10 @@ const errorMessage = (error: unknown): string => {
 };
 
 /** Only what the panel cannot reach on its own; the reactive Nostr state is imported directly. */
-export type SettingsPlatform = Pick<BrowserPlatform, "settings" | "accountLists" | "publishTheme">;
+export type SettingsPlatform = Pick<
+  BrowserPlatform,
+  "settings" | "accountLists" | "publishTheme" | "installedApps" | "removeInstalled" | "restoreBuiltInApps" | "connectExtension" | "connectEphemeral"
+>;
 
 export interface ThemeController {
   /** Re-resolves the preference and repaints the shell and every open napplet. */
@@ -123,6 +132,7 @@ export interface SettingsViewOptions {
   readonly status: HTMLElement;
   readonly platform: SettingsPlatform;
   readonly reducedMotion?: MediaQueryList;
+  readonly onNotify?: (tone: "info" | "success" | "error", message: string) => void;
 }
 
 const LOCAL_LISTS: Readonly<Record<LocalListKey, { readonly title: string; readonly hint: string; readonly placeholder: string; readonly kind: "relay" | "server" }>> = {
@@ -153,6 +163,9 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
   let open = false;
   let renderToken = 0;
   const sectionSubscriptions: Subscription[] = [];
+  body.id = "settings-tab-panel";
+  body.setAttribute("role", "tabpanel");
+  body.tabIndex = 0;
 
   const setStatus = (message: string, state: "idle" | "busy" | "success" | "error" = "idle"): void => {
     status.textContent = message;
@@ -269,9 +282,42 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
       await run();
       setStatus(done, "success");
     } catch (error) {
-      setStatus(errorMessage(error), "error");
+      const message = errorMessage(error);
+      setStatus(message, "error");
+      options.onNotify?.("error", message);
     }
     render();
+  };
+
+  const connectIdentity = async (method: "extension" | "ephemeral", button: HTMLButtonElement): Promise<void> => {
+    button.disabled = true;
+    setStatus(method === "extension" ? "Waiting for Nostr extension…" : "Creating ephemeral local identity…", "busy");
+    try {
+      await (method === "extension" ? platform.connectExtension() : platform.connectEphemeral());
+      const message = connectionAnnouncement(method === "extension" ? "nip07" : "ephemeral");
+      setStatus(message, "success");
+      options.onNotify?.("success", message);
+    } catch (error) {
+      const message = errorMessage(error);
+      setStatus(message, "error");
+      options.onNotify?.("error", message);
+      button.disabled = false;
+    }
+  };
+
+  const connectAffordance = (message: string): HTMLElement => {
+    const wrapper = element("div", "settings-connect");
+    wrapper.append(element("p", "settings-empty", message));
+    const actions = element("div", "settings-connect-actions");
+    const extension = element("button", "settings-choice", "Connect extension");
+    extension.type = "button";
+    extension.addEventListener("click", () => { void connectIdentity("extension", extension); });
+    const ephemeral = element("button", "settings-choice", "Use ephemeral identity");
+    ephemeral.type = "button";
+    ephemeral.addEventListener("click", () => { void connectIdentity("ephemeral", ephemeral); });
+    actions.append(extension, ephemeral);
+    wrapper.append(actions);
+    return wrapper;
   };
 
   const accountSection = (options_: {
@@ -292,10 +338,13 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
     sectionSubscriptions.push(combineLatest([activePubkey$, options_.source]).subscribe({
       next: ([pubkey, list]) => {
         if (!pubkey) {
-          content.replaceChildren(element("p", "settings-empty", "Connect an identity to see and edit this list."));
+          content.replaceChildren(connectAffordance("Connect an identity to see and edit this list."));
           return;
         }
-        if (!list) return;
+        if (!list) {
+          content.replaceChildren(element("p", "settings-empty", "Loading…"));
+          return;
+        }
         const { values, badge } = list;
         content.replaceChildren();
         content.append(urlList(values, options_.empty, (url) => {
@@ -361,21 +410,172 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
     remove: (url) => platform.accountLists.removeBlossomServer(url)
   });
 
+  const shortcutsSection = (): HTMLElement => {
+    const { root, content } = section(
+      "Keyboard shortcuts",
+      "Shell shortcuts work while the shell has focus and are never injected into a focused Napplet iframe."
+    );
+    const list = element("ul", "settings-shortcuts");
+    for (const shortcut of shortcutDefinitions(platformForUserAgent(navigator.userAgent))) {
+      const item = document.createElement("li");
+      const text = element("div", "settings-shortcut-text");
+      text.append(
+        element("span", "settings-shortcut-label", shortcut.label),
+        element("span", "settings-shortcut-detail", shortcut.description)
+      );
+      const keys = document.createElement("kbd");
+      keys.className = "settings-shortcut-keys";
+      keys.textContent = shortcut.keysLabel;
+      item.append(text, keys);
+      list.append(item);
+    }
+    content.append(list);
+    return root;
+  };
+
+  const installedAppsSection = (): HTMLElement => {
+    const { root, content } = section(
+      "Installed apps",
+      "Every verified Napplet installed in this shell. Removing an app closes its open windows; built-in apps can be restored."
+    );
+    const list = element("div", "settings-apps");
+    const actions = element("div", "settings-installed-actions");
+    const restore = element("button", "settings-choice", "Restore built-in apps");
+    restore.type = "button";
+    actions.append(restore);
+    content.append(list, actions);
+    const token = renderToken;
+
+    const refresh = async (): Promise<void> => {
+      list.replaceChildren(element("p", "settings-empty", "Loading installed apps…"));
+      try {
+        const apps = await platform.installedApps();
+        if (token !== renderToken || !open) return;
+        list.replaceChildren();
+        if (apps.length === 0) {
+          list.append(element("p", "settings-empty", "No verified apps are installed."));
+        }
+        for (const app of apps) {
+          const card = element("article", "settings-app");
+          card.dataset.catalogId = app.catalogId;
+          const header = element("div", "settings-app-header");
+          const heading = element("div", "settings-app-heading");
+          heading.append(element("h4", "settings-app-title", app.title));
+          const presentation = provenancePresentation({
+            provenance: app.builtIn ? "local" : "remote",
+            ...(app.authorPubkey ? { authorPubkey: app.authorPubkey } : {})
+          });
+          const badge = element("span", "settings-badge", app.builtIn
+            ? "Built-in trusted-local"
+            : "Remote manifest-verified" + (app.authorPubkey ? " · " + shortPubkey(app.authorPubkey) : ""));
+          if (presentation) badge.title = presentation.accessibleLabel;
+          heading.append(badge);
+          const remove = element("button", "settings-remove", "Remove");
+          remove.type = "button";
+          remove.setAttribute("aria-label", "Remove " + app.title);
+          remove.addEventListener("click", () => {
+            const confirmed = window.confirm(
+              "Remove " + app.title + "? This closes any open " + app.title + " windows and removes its installed package. " +
+              (app.builtIn ? "You can restore built-in apps later." : "You can reinstall it by opening its Napplet coordinate again.")
+            );
+            if (!confirmed) return;
+            remove.disabled = true;
+            setStatus("Removing " + app.title + "…", "busy");
+            void platform.removeInstalled(app.catalogId).then(async () => {
+              const message = "Removed " + app.title + ".";
+              setStatus(message, "success");
+              options.onNotify?.("success", message);
+              await refresh();
+            }).catch((error: unknown) => {
+              const message = errorMessage(error);
+              setStatus(message, "error");
+              options.onNotify?.("error", message);
+              remove.disabled = false;
+            });
+          });
+          header.append(heading, remove);
+          card.append(header);
+          card.append(element("p", "settings-app-description", app.description || "No description provided."));
+          const domains = element("dl", "settings-app-domains");
+          const requiredRow = document.createElement("div");
+          requiredRow.append(
+            element("dt", undefined, "Required"),
+            element("dd", undefined, app.requiredDomains.map((domain) => describeDomain(domain)).join(", ") || "None declared")
+          );
+          const optionalRow = document.createElement("div");
+          optionalRow.append(
+            element("dt", undefined, "Optional"),
+            element("dd", undefined, app.optionalDomains.map((domain) => describeDomain(domain)).join(", ") || "None declared")
+          );
+          domains.append(requiredRow, optionalRow);
+          card.append(domains);
+          list.append(card);
+        }
+        const removed = readRemovedAppIds(localStorage);
+        restore.disabled = removed.length === 0;
+        restore.textContent = removed.length > 0 ? "Restore built-in apps (" + removed.length + ")" : "Restore built-in apps";
+      } catch (error) {
+        if (token !== renderToken || !open) return;
+        const message = errorMessage(error);
+        list.replaceChildren(element("p", "settings-empty", message));
+        options.onNotify?.("error", message);
+      }
+    };
+
+    restore.addEventListener("click", () => {
+      restore.disabled = true;
+      setStatus("Restoring built-in apps…", "busy");
+      void platform.restoreBuiltInApps().then(async () => {
+        const message = "Restored built-in apps.";
+        setStatus(message, "success");
+        options.onNotify?.("success", message);
+        await refresh();
+      }).catch((error: unknown) => {
+        const message = errorMessage(error);
+        setStatus(message, "error");
+        options.onNotify?.("error", message);
+        restore.disabled = false;
+      });
+    });
+
+    void refresh();
+    return root;
+  };
+
   const renderTabs = (): void => {
     tabs.replaceChildren();
     for (const tab of SETTINGS_TABS) {
       const button = element("button", "settings-tab", tab.label);
       button.type = "button";
+      button.id = "settings-tab-" + tab.id;
       button.setAttribute("role", "tab");
       button.setAttribute("aria-selected", String(tab.id === activeTab));
+      button.setAttribute("aria-controls", "settings-tab-panel");
+      button.tabIndex = tab.id === activeTab ? 0 : -1;
       if (tab.id === activeTab) button.append(element("span", "settings-tab-underline"));
       button.addEventListener("click", () => {
         if (activeTab === tab.id) return;
         activeTab = tab.id;
         render();
       });
+      button.addEventListener("keydown", (event) => {
+        const currentIndex = SETTINGS_TABS.findIndex((candidate) => candidate.id === activeTab);
+        let nextIndex: number | undefined;
+        if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % SETTINGS_TABS.length;
+        else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = SETTINGS_TABS.length - 1;
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        const nextTab = SETTINGS_TABS[nextIndex];
+        if (!nextTab) return;
+        activeTab = nextTab.id;
+        render();
+        tabs.querySelector<HTMLButtonElement>("#settings-tab-" + activeTab)?.focus();
+      });
       tabs.append(button);
     }
+    body.setAttribute("aria-labelledby", "settings-tab-" + activeTab);
   };
 
   const dropSections = (): void => {
@@ -390,7 +590,9 @@ export function createSettingsView(options: SettingsViewOptions): SettingsView {
     body.replaceChildren();
     if (activeTab === "appearance") body.append(appearanceSection());
     else if (activeTab === "relays") body.append(accountRelaySection(), localListSection("backupRelays"), localListSection("lookupRelays"));
-    else body.append(accountServerSection(), localListSection("backupBlossomServers"), insecureHttpSection());
+    else if (activeTab === "media") body.append(accountServerSection(), localListSection("backupBlossomServers"), insecureHttpSection());
+    else if (activeTab === "installed") body.append(installedAppsSection());
+    else body.append(shortcutsSection());
   };
 
   return {

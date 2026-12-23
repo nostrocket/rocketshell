@@ -6,6 +6,11 @@ import type { NappletManifest } from "./types.js";
 
 export const DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
 
+export type ArtifactFetchProgress =
+  | { readonly type: "attempt"; readonly server: string; readonly reason: "network-error" | "http-error" | "oversized" | "hash-mismatch"; readonly httpStatus?: number }
+  | { readonly type: "downloaded"; readonly server: string }
+  | { readonly type: "verified"; readonly server: string };
+
 export interface FetchArtifactOptions {
   readonly allowLocalhostHttp?: boolean;
   /** Shell-configured Blossom servers tried after manifest hints (or when hints are absent). */
@@ -13,6 +18,8 @@ export interface FetchArtifactOptions {
   readonly maxBytes?: number;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
+  /** Presentation-only callback for reporting real attempt/verification progress. */
+  readonly onProgress?: (progress: ArtifactFetchProgress) => void;
 }
 
 export interface VerifiedArtifact {
@@ -131,6 +138,7 @@ export async function fetchVerifiedArtifact(manifest: NappletManifest, options: 
     try {
       response = await fetchImpl(server + "/" + manifest.artifactHash, init);
     } catch {
+      options.onProgress?.({ type: "attempt", server, reason: "network-error" });
       continue;
     }
     if (!response.ok) {
@@ -139,15 +147,22 @@ export async function fetchVerifiedArtifact(manifest: NappletManifest, options: 
       } catch {
         // Ignore cancellation failures for a rejected response.
       }
+      options.onProgress?.({ type: "attempt", server, reason: "http-error", httpStatus: response.status });
       continue;
     }
     const bytes = await readResponseBytes(response, maxBytes);
-    if (bytes === undefined) continue;
+    if (bytes === undefined) {
+      options.onProgress?.({ type: "attempt", server, reason: "oversized" });
+      continue;
+    }
+    options.onProgress?.({ type: "downloaded", server });
     try {
       await verifyArtifactBytes(manifest, bytes);
     } catch {
+      options.onProgress?.({ type: "attempt", server, reason: "hash-mismatch" });
       continue;
     }
+    options.onProgress?.({ type: "verified", server });
     return { bytes, artifactHash: manifest.artifactHash, server };
   }
   throw new ArtifactFetchError("verified-artifact-unavailable", "No Blossom server provided bytes matching the manifest artifact hash");

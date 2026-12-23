@@ -96,6 +96,18 @@ export class NappletWindowManager {
     return Object.freeze([...this.#windows.keys()]);
   }
 
+  /** Moves an open window to a position in the managed ordering without changing visibility or geometry. */
+  reorder(windowId: string, index: number): void {
+    const managed = this.#windows.get(windowId);
+    if (!managed) return;
+    const entries = [...this.#windows.entries()].filter(([id]) => id !== windowId);
+    const clamped = Math.max(0, Math.min(entries.length, index));
+    entries.splice(clamped, 0, [windowId, managed]);
+    this.#windows.clear();
+    for (const [id, window] of entries) this.#windows.set(id, window);
+    this.#notifyWindowsChanged();
+  }
+
   get focusedWindowId(): string | undefined { return this.#focusedWindowId; }
 
   setWindowMotion(motion: WindowMotion | undefined): void {
@@ -121,6 +133,23 @@ export class NappletWindowManager {
     target.element.hidden = false;
     delete target.element.dataset.layoutPending;
     if (wasHidden) this.#announceOpen(target);
+    this.#notifyWindowsChanged();
+  }
+
+  /** Focuses a window without changing any window's visibility or geometry. */
+  activate(windowId: string): void {
+    const target = this.#windows.get(windowId);
+    if (!target) return;
+    this.#focusedWindowId = windowId;
+    target.iframe.focus();
+    const doc = globalThis.document as Document | undefined;
+    if (doc && "activeElement" in doc && doc.activeElement !== target.iframe) {
+      // Firefox ignores focus() on sandboxed srcdoc frames while keyboard or click events dispatch,
+      // so retry once after the event finishes. Visibility and geometry stay untouched.
+      setTimeout(() => {
+        if (this.#windows.get(windowId) === target && doc.activeElement !== target.iframe) target.iframe.focus();
+      }, 0);
+    }
     this.#notifyWindowsChanged();
   }
 
