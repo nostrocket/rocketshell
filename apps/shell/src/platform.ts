@@ -210,6 +210,30 @@ export async function createBrowserPlatform(container: HTMLElement, options: Bro
   installOutboundInterposition();
   const settings = createShellSettingsStore(localStorage, DEFAULT_SHELL_SETTINGS);
   seedShellRelays(localStorage, settings, SEEDED_DEFAULT_RELAYS);
+  // Settle the service worker before touching IndexedDB. An older active worker
+  // may still hold the previous package schema and would block an upgrade until
+  // the updated worker takes over and the page reloads.
+  if (!("serviceWorker" in navigator)) throw new Error("Service workers unavailable");
+  const expectedWorkerBuildId = import.meta.env.DEV
+    ? await fetch(`${import.meta.env.BASE_URL}shell-build-id.json`, { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error(`Service worker identity unavailable: ${response.status}`);
+      const value: unknown = await response.json();
+      if (!value || typeof value !== "object" || !("buildId" in value) || typeof value.buildId !== "string") throw new Error("Service worker identity is invalid");
+      return value.buildId;
+    })
+    : __SHELL_BUILD_ID__;
+  const workerUrl = `${import.meta.env.BASE_URL}service-worker.js?build=${encodeURIComponent(expectedWorkerBuildId)}`;
+  const registration = await navigator.serviceWorker.register(workerUrl, {
+    scope: import.meta.env.BASE_URL,
+    type: "module",
+    updateViaCache: "none"
+  });
+  const onWorkerMessage = (event: MessageEvent): void => { recordWorkerProtocolFailure(event.data, telemetry); };
+  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
+  if (await settleServiceWorkerStartup(registration, navigator.serviceWorker, expectedWorkerBuildId) === "reload") {
+    location.reload();
+    return new Promise<BrowserPlatform>(() => {});
+  }
   const metadataStore = await PlatformMetadataStore.open();
   const packageStore = await IndexedDbPackageStore.open();
   const persistence = await startNostrPersistence();
@@ -475,27 +499,6 @@ export async function createBrowserPlatform(container: HTMLElement, options: Bro
     shell.handleMessage(event);
   };
   window.addEventListener("message", onMessage);
-  if (!("serviceWorker" in navigator)) throw new Error("Service workers unavailable");
-  const expectedWorkerBuildId = import.meta.env.DEV
-    ? await fetch(`${import.meta.env.BASE_URL}shell-build-id.json`, { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error(`Service worker identity unavailable: ${response.status}`);
-      const value: unknown = await response.json();
-      if (!value || typeof value !== "object" || !("buildId" in value) || typeof value.buildId !== "string") throw new Error("Service worker identity is invalid");
-      return value.buildId;
-    })
-    : __SHELL_BUILD_ID__;
-  const workerUrl = `${import.meta.env.BASE_URL}service-worker.js?build=${encodeURIComponent(expectedWorkerBuildId)}`;
-  const registration = await navigator.serviceWorker.register(workerUrl, {
-    scope: import.meta.env.BASE_URL,
-    type: "module",
-    updateViaCache: "none"
-  });
-  const onWorkerMessage = (event: MessageEvent): void => { recordWorkerProtocolFailure(event.data, telemetry); };
-  navigator.serviceWorker.addEventListener("message", onWorkerMessage);
-  if (await settleServiceWorkerStartup(registration, navigator.serviceWorker, expectedWorkerBuildId) === "reload") {
-    location.reload();
-    return new Promise<BrowserPlatform>(() => {});
-  }
   const fixtureResourceUrl = new URL(`${import.meta.env.BASE_URL}fixture-resource.txt`, location.href).href;
   const fixtureCatalogId = import.meta.env.VITE_INSTALL_FIXTURE === "true"
     ? await installFixture(packageStore, fixtureResourceUrl, [...wiredDomains])

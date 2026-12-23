@@ -42,7 +42,19 @@ export class IndexedDbPackageStore implements PackageStore {
       database.createObjectStore(PACKAGES, { keyPath: "packageKey" });
       database.createObjectStore(ACTIVE, { keyPath: "catalogId" });
     };
-    return new IndexedDbPackageStore(await requestResult(request));
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      let blocked = false;
+      request.onblocked = () => {
+        blocked = true;
+        reject(new Error("Package database upgrade is blocked by another open Rocketshell tab or worker; close it and reload"));
+      };
+      request.onsuccess = () => {
+        if (blocked) request.result.close();
+        else resolve(request.result);
+      };
+      request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
+    });
+    return new IndexedDbPackageStore(database);
   }
 
   close(): void { this.database.close(); }

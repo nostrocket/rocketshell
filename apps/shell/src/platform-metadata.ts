@@ -14,13 +14,6 @@ export interface PlatformMetadataRecord {
   };
 }
 
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
-  });
-}
-
 function transactionDone(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
@@ -37,7 +30,19 @@ export class PlatformMetadataStore {
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(RECORDS)) request.result.createObjectStore(RECORDS);
     };
-    const store = new PlatformMetadataStore(await requestResult(request));
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      let blocked = false;
+      request.onblocked = () => {
+        blocked = true;
+        reject(new Error("Platform database upgrade is blocked by another open Rocketshell tab or worker; close it and reload"));
+      };
+      request.onsuccess = () => {
+        if (blocked) request.result.close();
+        else resolve(request.result);
+      };
+      request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
+    });
+    const store = new PlatformMetadataStore(database);
     await store.writeCompatibility();
     return store;
   }

@@ -440,6 +440,28 @@ describe("package gateway", () => {
     reopened.close();
   });
 
+  it("rejects when another open connection blocks the package schema upgrade", async () => {
+    const factory = new IDBFactory();
+    vi.stubGlobal("indexedDB", factory);
+    const name = "blocked-upgrade-" + Math.random();
+    const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        database.createObjectStore("staged", { keyPath: "installationId" });
+        database.createObjectStore("packages", { keyPath: "packageKey" });
+        database.createObjectStore("active", { keyPath: "dTag" });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await expect(IndexedDbPackageStore.open(name)).rejects.toThrow(/blocked by another open Rocketshell tab or worker/);
+    } finally {
+      legacy.close();
+    }
+  });
+
   it("serves only the exact immutable catalog route and rejects legacy or malformed routes", async () => {
     const store = new MemoryPackageStore();
     const { installed, fixture } = await installFixture(store);

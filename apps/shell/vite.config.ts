@@ -150,6 +150,47 @@ const testLegacyServiceWorker = (): Plugin => ({
     server.middlewares.use((request, response, next) => {
       const pathname = new URL(request.url ?? "/", "http://vite.local").pathname;
       const workerPath = `${server.config.base}legacy-service-worker.js`.replace(/\/+/g, "/");
+      const v1WorkerPath = `${server.config.base}legacy-v1-worker.js`.replace(/\/+/g, "/");
+      const v1PagePath = `${server.config.base}legacy-v1-worker.html`.replace(/\/+/g, "/");
+      if (pathname === v1PagePath) {
+        response.statusCode = 200;
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        response.setHeader("Cache-Control", "no-store");
+        response.end(`<!doctype html><script>
+          (async () => {
+            await navigator.serviceWorker.register("./legacy-v1-worker.js", { scope: "./", updateViaCache: "none" });
+            if (!navigator.serviceWorker.controller) await new Promise((resolve) => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
+            document.body.dataset.ready = "true";
+          })();
+        </script>`);
+        return;
+      }
+      if (pathname === v1WorkerPath) {
+        response.statusCode = 200;
+        response.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Service-Worker-Allowed", server.config.base);
+        response.end(`
+          let held;
+          self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
+          self.addEventListener("activate", event => event.waitUntil((async () => {
+            held = await new Promise((resolve, reject) => {
+              const request = indexedDB.open("napplet-packages", 1);
+              request.onupgradeneeded = () => {
+                const database = request.result;
+                database.createObjectStore("staged", { keyPath: "installationId" });
+                database.createObjectStore("packages", { keyPath: "packageKey" });
+                database.createObjectStore("active", { keyPath: "dTag" });
+              };
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => reject(request.error);
+            });
+            await self.clients.claim();
+          })()));
+          self.addEventListener("fetch", event => { event.respondWith(fetch(event.request)); });
+        `);
+        return;
+      }
       if (pathname !== workerPath) { next(); return; }
       response.statusCode = 200;
       response.setHeader("Content-Type", "application/javascript; charset=utf-8");

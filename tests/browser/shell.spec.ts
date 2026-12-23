@@ -125,6 +125,17 @@ test("starts under repository subpath and gains service-worker control", async (
   })).toBe(true);
 });
 
+test("recovers when a legacy workspace worker still holds the v1 package database", async ({ page }) => {
+  await page.goto("./legacy-v1-worker.html");
+  await page.waitForFunction(() => document.body.dataset.ready === "true");
+  expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL.endsWith("/legacy-v1-worker.js"))).toBe(true);
+  expect(await page.evaluate(async () => (await indexedDB.databases()).find((database) => database.name === "napplet-packages")?.version)).toBe(1);
+  await page.goto("./");
+  await expect(page.locator("#status")).toBeHidden({ timeout: 20_000 });
+  expect(await page.evaluate(() => new URL(navigator.serviceWorker.controller!.scriptURL).pathname.endsWith("/service-worker.js"))).toBe(true);
+  expect(await page.evaluate(async () => (await indexedDB.databases()).find((database) => database.name === "napplet-packages")?.version)).toBe(2);
+});
+
 test("replaces persisted stale built-in bytes without clearing browser data", async ({ page }) => {
   await page.goto("./");
   await expect(page.locator("#status")).toBeHidden();

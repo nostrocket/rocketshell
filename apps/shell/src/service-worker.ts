@@ -9,11 +9,23 @@ const worker = self as unknown as ServiceWorkerGlobalScope;
 // `define` replacements. Production replaces the build constant; development
 // uses a fixed cache that never serves requests because its fetch path is network-only.
 const SHELL_CACHE = shellCacheName(import.meta.env.DEV ? "development" : __SHELL_BUILD_ID__);
-const storePromise = IndexedDbPackageStore.open();
+
+// Open the package database only while serving a verified artifact, and close it
+// afterwards. A long-lived worker connection would block the next schema upgrade.
+const routeVirtualArtifact = async (request: Request, scopePath: string): Promise<Response> => {
+  const store = await IndexedDbPackageStore.open();
+  try {
+    return await routeNappletRequest(request, scopePath, store) ?? new Response("Not found", { status: 404 });
+  } finally {
+    store.close();
+  }
+};
 
 worker.addEventListener("install", (event: ExtendableEvent) => {
   // Waiting is intentional. Active shell coordinates activation when user work is safe.
-  event.waitUntil(Promise.all([caches.open(SHELL_CACHE), storePromise]).then(() => undefined));
+  // Installation must not open IndexedDB: an older active worker may still hold the
+  // previous schema version and would block this install forever.
+  event.waitUntil(caches.open(SHELL_CACHE).then(() => undefined));
 });
 
 worker.addEventListener("activate", (event: ExtendableEvent) => {
@@ -51,7 +63,7 @@ worker.addEventListener("fetch", (event: FetchEvent) => {
   if (requestUrl.origin !== worker.location.origin) return;
   const scopePath = new URL(worker.registration.scope).pathname;
   if (isVirtualNappletPath(requestUrl, scopePath)) {
-    event.respondWith(storePromise.then((store) => routeNappletRequest(event.request, scopePath, store)).then((response) => response ?? new Response("Not found", { status: 404 })));
+    event.respondWith(routeVirtualArtifact(event.request, scopePath));
     return;
   }
   if (isBuiltInNappletRequest(requestUrl.pathname, scopePath)) {
