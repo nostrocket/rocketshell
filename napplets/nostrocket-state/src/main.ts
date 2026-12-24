@@ -84,7 +84,7 @@ function renderState(view: StateView): void {
   const pendingError = view.pendingError;
   app.innerHTML = `<article class="state-view">
     <header class="masthead"><div><span class="eyebrow">Microsubjective Blockchain</span><h1>${escapeHtml(selectedRocket.name)}</h1><p>${escapeHtml(firstTag(event, "mission") ?? "Mission unavailable")}</p></div><button id="refresh" type="button">Refresh state</button></header>
-    <div class="rocket-picker"><label for="rocket-select">View rocket</label><div><select id="rocket-select">${view.rockets.map((rocket) => `<option value="${escapeHtml(rocket.coordinate)}"${rocket.coordinate === view.selectedCoordinate ? " selected" : ""}>${escapeHtml(rocket.name)}</option>`).join("")}</select><span id="picker-summary">${view.rockets.length} discovered via kind 31108 · ${escapeHtml(view.trustSummary)}</span></div></div>
+    <div class="rocket-picker"><span id="picker-summary">${view.rockets.length} discovered via kind 31108 · ${escapeHtml(view.trustSummary)}</span></div>
     <section class="summary" aria-label="State summary"><div><span>Total merit</span><strong>${number.format(total)}</strong></div><div><span>Holders</span><strong>${holdings.length}</strong></div><div><span>Merit lots</span><strong>${meritLots}</strong></div></section>
     <div class="ownership-layout">
       <figure class="distribution" aria-labelledby="distribution-title" aria-describedby="distribution-description">
@@ -104,10 +104,6 @@ function renderState(view: StateView): void {
   </article>`;
   document.querySelector<HTMLButtonElement>("#refresh")?.addEventListener("click", () => void load());
   document.querySelector<HTMLButtonElement>("#retry-pending")?.addEventListener("click", () => void activateRocket(selectedCoordinate, currentRelays));
-  document.querySelector<HTMLSelectElement>("#rocket-select")?.addEventListener("change", (changeEvent) => {
-    const coordinate = (changeEvent.currentTarget as HTMLSelectElement).value;
-    void activateRocket(coordinate, view.relays);
-  });
   document.querySelectorAll<HTMLImageElement>("img[data-avatar-owner]").forEach(bindAvatarError);
   if (view.animate && !reducedMotion) {
     gsap.fromTo(".rocket-picker, .summary > div, .distribution, .holding, .pending, .provenance > div", { y: 12, opacity: 0 }, { y: 0, opacity: 1, duration: .45, stagger: .035, ease: "power3.out" });
@@ -118,11 +114,6 @@ function renderState(view: StateView): void {
 function patchPicker(view: PickerView): void {
   selectedCoordinate = view.selectedCoordinate;
   currentRelays = view.relays;
-  const select = document.querySelector<HTMLSelectElement>("#rocket-select");
-  if (select) {
-    select.innerHTML = view.rockets.map((rocket) => `<option value="${escapeHtml(rocket.coordinate)}"${rocket.coordinate === view.selectedCoordinate ? " selected" : ""}>${escapeHtml(rocket.name)}</option>`).join("");
-    select.value = view.selectedCoordinate;
-  }
   const summary = document.querySelector<HTMLElement>("#picker-summary");
   if (summary) summary.textContent = `${view.rockets.length} discovered via kind 31108 · ${view.trustSummary}`;
   const relayCode = document.querySelector<HTMLElement>(".relay-line code");
@@ -209,7 +200,7 @@ function startIntentListener(): void {
       handleRocketViewIntent(event.payload);
     });
   } catch (error) {
-    console.warn("Rocket view intent subscription failed; the picker still works", { convention: ROCKET_VIEW_CONVENTION, error });
+    console.warn("Rocket view intent subscription failed; the rocket viewer still works", { convention: ROCKET_VIEW_CONVENTION, error });
   }
 }
 

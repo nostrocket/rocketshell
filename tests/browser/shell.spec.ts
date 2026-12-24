@@ -976,8 +976,8 @@ test("nostrocket state renders mocked kind 31108 without waiting for slow NIP-66
   // NIP-66 never receives EOSE in this test, so rendering proves it is not on the critical path.
   await expect(frame.locator("article.state-view")).toBeVisible({ timeout: 8000 });
   await expect(frame.locator("h1")).toHaveText("NOSTROCKET");
-  await expect(frame.locator("#rocket-select option")).toHaveCount(1);
-  await expect(frame.locator("#rocket-select option")).toHaveAttribute("value", `31108:${fixture.pubkey}:NOSTROCKET`);
+  await expect(frame.locator("#rocket-select")).toHaveCount(0);
+  await expect(frame.locator(".rocket-picker select")).toHaveCount(0);
   await expect(frame.locator("#picker-summary")).toContainText("1 discovered via kind 31108");
 });
 
